@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+
+# Environment variables — NEVER COMMIT
+.env
+.env.local
+.env.*.local
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editor / OS
+.DS_Store
+.vscode/
+.idea/
+*.swp
+
+# Test / coverage
+coverage/
+.nyc_output/
+
+# Prisma local DB
+prisma/dev.db
+prisma/dev.db-journal
+
+# Cache
+.cache/
+.tsx-cache/
+# Session cookies / auth artifacts — NEVER commit
+cookies.txt
+*.cookies
