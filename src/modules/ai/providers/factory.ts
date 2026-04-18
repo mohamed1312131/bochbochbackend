@@ -9,6 +9,7 @@ import type {
   SceneProvider,
 } from './types'
 import { MockTextProvider } from './text/mock.provider'
+import { GeminiTextProvider } from './text/gemini.provider'
 import { MockImageProvider } from './image/mock.provider'
 import { MockSceneProvider } from './scene/mock.provider'
 import { env } from '../../../config/env'
@@ -43,11 +44,14 @@ function createTextProvider(cfg: AiProviderConfig['text']): TextProvider {
     case 'mock':
       return new MockTextProvider()
 
-    case 'gemini':
-      throw new Error(
-        'GeminiTextProvider not yet implemented — lands in Step 5. '
-          + 'Set AI_TEXT_PROVIDER=mock for now.',
-      )
+    case 'gemini': {
+      if (!cfg.geminiApiKey) {
+        throw new Error(
+          'AI_TEXT_PROVIDER=gemini but GEMINI_API_KEY is not set',
+        )
+      }
+      return new GeminiTextProvider(cfg.geminiApiKey)
+    }
 
     case 'claude':
       throw new Error(

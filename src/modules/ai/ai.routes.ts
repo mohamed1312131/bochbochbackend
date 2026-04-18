@@ -8,6 +8,9 @@ import { requireQuota } from '../../middleware/require-quota'
 import { requireCostCeiling } from '../../middleware/require-cost-ceiling'
 import { AiService } from './ai.service'
 import { AiPhotoService } from './photos/ai-photos.service'
+import { AnalyzeService } from './analyze/analyze.service'
+import { analyzeSessionIdParamSchema } from './analyze/analyze.schema'
+import type { SubscriptionTier } from './ai.types'
 import {
   createSessionSchema,
   sessionIdParamSchema,
@@ -17,6 +20,13 @@ import {
 export default async function aiRoutes(fastify: FastifyInstance) {
   const aiService = new AiService(fastify.prisma, fastify.redis)
   const aiPhotoService = new AiPhotoService(fastify.prisma)
+  const analyzeService = new AnalyzeService(
+    fastify.prisma,
+    fastify.aiProviders.text,
+    fastify.circuitBreaker,
+    fastify.quotaService,
+    fastify.costTracker,
+  )
 
   fastify.addHook('preHandler', authenticate)
 
@@ -162,6 +172,26 @@ export default async function aiRoutes(fastify: FastifyInstance) {
       await aiService.touchSession(request.params.sessionId)
 
       reply.status(photo.deduped ? 200 : 201).send({ photo })
+    },
+  )
+
+  // ─── Analyze ─────────────────────────────────────────────────────────────
+  // Quota-gated (feature: analyze) and cost-gated (daily ceiling).
+
+  fastify.post(
+    '/sessions/:sessionId/analyze',
+    {
+      schema: { params: analyzeSessionIdParamSchema },
+      preHandler: [requireQuota('analyze'), requireCostCeiling],
+    },
+    async (request, reply) => {
+      const { sessionId } = request.params as { sessionId: string }
+      const result = await analyzeService.analyze(
+        sessionId,
+        request.userId,
+        request.userTier as SubscriptionTier,
+      )
+      reply.status(201).send(result)
     },
   )
 }

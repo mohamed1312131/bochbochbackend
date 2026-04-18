@@ -10,6 +10,7 @@ import type { FastifyInstance } from 'fastify'
 import { QuotaService } from '../modules/ai/quota/quota.service'
 import { CostTracker } from '../modules/ai/cost/cost-tracker.service'
 import { CircuitBreaker } from '../modules/ai/breaker/circuit-breaker.service'
+import { createAiProviders, loadAiProviderConfigFromEnv } from '../modules/ai/providers/factory'
 import { env } from '../config/env'
 
 async function aiEnforcementPlugin(fastify: FastifyInstance) {
@@ -22,10 +23,12 @@ async function aiEnforcementPlugin(fastify: FastifyInstance) {
   const quotaService = new QuotaService(fastify.redis)
   const costTracker = new CostTracker(fastify.redis, env.AI_DAILY_COST_CEILING_USD)
   const circuitBreaker = new CircuitBreaker(fastify.redis)
+  const aiProviders = createAiProviders(loadAiProviderConfigFromEnv())
 
   fastify.decorate('quotaService', quotaService)
   fastify.decorate('costTracker', costTracker)
   fastify.decorate('circuitBreaker', circuitBreaker)
+  fastify.decorate('aiProviders', aiProviders)
 
   fastify.log.info(
     {
