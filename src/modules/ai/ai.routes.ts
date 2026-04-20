@@ -10,6 +10,12 @@ import { AiService } from './ai.service'
 import { AiPhotoService } from './photos/ai-photos.service'
 import { AnalyzeService } from './analyze/analyze.service'
 import { analyzeSessionIdParamSchema } from './analyze/analyze.schema'
+import { CaptionsService } from './captions/captions.service'
+import {
+  captionsRequestSchema,
+  captionsSessionIdParamSchema,
+  type CaptionsRequest,
+} from './captions/captions.schema'
 import type { SubscriptionTier } from './ai.types'
 import {
   createSessionSchema,
@@ -26,6 +32,14 @@ export default async function aiRoutes(fastify: FastifyInstance) {
     fastify.circuitBreaker,
     fastify.quotaService,
     fastify.costTracker,
+  )
+  const captionsService = new CaptionsService(
+    fastify.prisma,
+    fastify.aiProviders.text,
+    fastify.circuitBreaker,
+    fastify.quotaService,
+    fastify.costTracker,
+    fastify.log,
   )
 
   fastify.addHook('preHandler', authenticate)
@@ -191,6 +205,33 @@ export default async function aiRoutes(fastify: FastifyInstance) {
         request.userId,
         request.userTier as SubscriptionTier,
       )
+      reply.status(201).send(result)
+    },
+  )
+
+  // ─── Captions ────────────────────────────────────────────────────────────
+  // Gemini-backed. Requires a prior ANALYZE generation on the session.
+  // Quota-gated (captions feature), cost-gated.
+
+  fastify.post(
+    '/sessions/:sessionId/captions',
+    {
+      schema: {
+        params: captionsSessionIdParamSchema,
+        body: captionsRequestSchema,
+      },
+      preHandler: [requireQuota('captions'), requireCostCeiling],
+    },
+    async (request, reply) => {
+      const { sessionId } = request.params as { sessionId: string }
+      const body = request.body as CaptionsRequest
+
+      const result = await captionsService.generate(
+        sessionId,
+        request.userId,
+        body,
+      )
+
       reply.status(201).send(result)
     },
   )
