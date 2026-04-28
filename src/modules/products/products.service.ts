@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client'
+import type { ExtendedPrismaClient } from '../../plugins/prisma'
 import { assertOwnership } from '../../utils/assert-ownership'
 import { BadRequestError, ConflictError, NotFoundError } from '../../utils/errors'
 import { generateSku } from './sku/sku.service'
@@ -16,7 +16,7 @@ import type {
 } from './products.schema'
 
 export class ProductService {
-  constructor(private prisma: PrismaClient) {}
+  constructor(private prisma: ExtendedPrismaClient) {}
 
   // ─── Helpers ───────────────────────────────────────────────────────────────
 
@@ -81,11 +81,12 @@ export class ProductService {
 
   // ─── List ──────────────────────────────────────────────────────────────────
 
-  async list(userId: string, query: ListProductsQuery) {
+  async list(userId: string, boutiqueId: string, query: ListProductsQuery) {
     const { cursor, limit, name, category, isActive } = query
 
     const where: any = {
       userId,
+      boutiqueId,
       deletedAt: null,
     }
 
@@ -161,9 +162,9 @@ export class ProductService {
 
   // ─── Get by ID ─────────────────────────────────────────────────────────────
 
-  async getById(productId: string, userId: string) {
+  async getById(productId: string, userId: string, boutiqueId: string) {
     const product = await this.prisma.product.findFirst({
-      where: { id: productId, deletedAt: null },
+      where: { id: productId, boutiqueId, deletedAt: null },
       include: {
         images: { orderBy: { displayOrder: 'asc' } },
         variants: {
@@ -192,13 +193,14 @@ export class ProductService {
 
   async create(
     userId: string,
+    boutiqueId: string,
     tier: SubscriptionTier,
     input: CreateProductInput
   ) {
     const limit = PRODUCT_LIMITS[tier]
     if (limit !== Infinity) {
       const count = await this.prisma.product.count({
-        where: { userId, deletedAt: null },
+        where: { userId, boutiqueId, deletedAt: null },
       })
       if (count >= limit) {
         throw new BadRequestError(
@@ -218,6 +220,7 @@ export class ProductService {
     const product = await this.prisma.product.create({
       data: {
         userId,
+        boutiqueId,
         name: input.name,
         description: input.description ?? null,
         category: input.category ?? null,
@@ -225,6 +228,7 @@ export class ProductService {
         baseSellPrice: input.baseSellPrice,
         variants: {
           create: {
+            boutiqueId,
             sku,
             stockQuantity: input.initialStock,
           },
@@ -255,10 +259,11 @@ export class ProductService {
   async update(
     productId: string,
     userId: string,
+    boutiqueId: string,
     input: UpdateProductInput
   ) {
     const product = await this.prisma.product.findFirst({
-      where: { id: productId, deletedAt: null },
+      where: { id: productId, boutiqueId, deletedAt: null },
     })
 
     if (!product) throw new NotFoundError('Product not found.')
@@ -303,9 +308,9 @@ export class ProductService {
 
   // ─── Delete ────────────────────────────────────────────────────────────────
 
-  async delete(productId: string, userId: string) {
+  async delete(productId: string, userId: string, boutiqueId: string) {
     const product = await this.prisma.product.findFirst({
-      where: { id: productId, deletedAt: null },
+      where: { id: productId, boutiqueId, deletedAt: null },
       include: {
         _count: { select: { orderItems: true } },
       },
@@ -333,10 +338,11 @@ export class ProductService {
   async quickStockUpdate(
     productId: string,
     userId: string,
+    boutiqueId: string,
     input: QuickStockUpdateInput
   ) {
     const product = await this.prisma.product.findFirst({
-      where: { id: productId, deletedAt: null },
+      where: { id: productId, boutiqueId, deletedAt: null },
       include: {
         variants: {
           where: { isActive: true, deletedAt: null },
@@ -385,10 +391,11 @@ export class ProductService {
   async attachImage(
     productId: string,
     userId: string,
+    boutiqueId: string,
     input: AttachImageInput
   ) {
     const product = await this.prisma.product.findFirst({
-      where: { id: productId, deletedAt: null },
+      where: { id: productId, boutiqueId, deletedAt: null },
       include: {
         _count: { select: { images: true } },
       },
@@ -436,9 +443,9 @@ export class ProductService {
     })
   }
 
-  async removeImage(productId: string, imageId: string, userId: string) {
+  async removeImage(productId: string, imageId: string, userId: string, boutiqueId: string) {
     const product = await this.prisma.product.findFirst({
-      where: { id: productId, deletedAt: null },
+      where: { id: productId, boutiqueId, deletedAt: null },
       include: { images: true },
     })
 

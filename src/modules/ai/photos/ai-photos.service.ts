@@ -18,7 +18,7 @@
 // Schema note: DB column is `bytes` (nullable), service API uses `sizeBytes`.
 // We normalize null→0 in responses so callers see a consistent number.
 
-import { type PrismaClient } from '@prisma/client'
+import type { ExtendedPrismaClient } from '../../../plugins/prisma'
 import { createHash } from 'node:crypto'
 import { cloudinary } from '../../../lib/cloudinary'
 import {
@@ -26,7 +26,6 @@ import {
   BadRequestError,
   NotFoundError,
 } from '../../../utils/errors'
-import { assertOwnership } from '../../../utils/assert-ownership'
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -61,11 +60,12 @@ export interface PhotoResponse {
 // ─── Service ───────────────────────────────────────────────────────────────
 
 export class AiPhotoService {
-  constructor(private readonly prisma: PrismaClient) {}
+  constructor(private readonly prisma: ExtendedPrismaClient) {}
 
   async upload(
     sessionId: string,
     userId: string,
+    boutiqueId: string,
     input: UploadPhotoInput,
   ): Promise<PhotoResponse> {
     // ─── 1. File validation ────────────────────────────────────────────────
@@ -90,11 +90,10 @@ export class AiPhotoService {
     }
 
     // ─── 2. Session validation ─────────────────────────────────────────────
-    const session = await this.prisma.aiSession.findUnique({
-      where: { id: sessionId },
+    const session = await this.prisma.aiSession.findFirst({
+      where: { id: sessionId, userId, boutiqueId },
       select: {
         id: true,
-        userId: true,
         status: true,
         _count: { select: { photos: true } },
       },
@@ -103,8 +102,6 @@ export class AiPhotoService {
     if (!session) {
       throw new NotFoundError('Session not found')
     }
-
-    assertOwnership(session.userId, userId, 'Session')
 
     if (session.status !== 'ACTIVE') {
       throw new BadRequestError(

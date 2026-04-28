@@ -31,6 +31,7 @@ model User {
   aiGenerations           AiGeneration[]
   aiSessions              AiSession[]
   attributeDefinitions    AttributeDefinition[]
+  boutiques               Boutique[]
   brandVoiceProfile       BrandVoiceProfile?
   customers               Customer[]
   deviceTokens            DeviceToken[]
@@ -48,6 +49,37 @@ model User {
   weeklySummaries         WeeklySummary[]
 
   @@map("users")
+}
+
+model Boutique {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  name       String    @db.VarChar(120)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  archivedAt DateTime? @map("archived_at") @db.Timestamptz(6)
+  deletedAt  DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  user                  User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  products              Product[]
+  productVariants       ProductVariant[]
+  orders                Order[]
+  customers             Customer[]
+  adCampaigns           AdCampaign[]
+  stockAlertSettings    StockAlertSetting[]
+  attributeDefinitions  AttributeDefinition[]
+  aiGenerations         AiGeneration[]
+  aiSessions            AiSession[]
+  processedImages       ProcessedImage[]
+  weeklySummaries       WeeklySummary[]
+  notifications         Notification[]
+  notificationCooldowns NotificationCooldown[]
+  brandVoiceProfiles    BrandVoiceProfile[]
+
+  @@index([userId])
+  @@index([userId, archivedAt])
+  @@index([userId, deletedAt])
+  @@map("boutiques")
 }
 
 model RefreshToken {
@@ -109,6 +141,7 @@ model Product {
   isActive           Boolean             @default(true) @map("is_active")
   updatedAt          DateTime            @updatedAt @map("updated_at")
   userId             String              @map("user_id") @db.Uuid
+  boutiqueId         String              @map("boutique_id") @db.Uuid
   aiGenerations      AiGeneration[]
   aiSessions         AiSession[]
   orderItems         OrderItem[]
@@ -116,10 +149,14 @@ model Product {
   images             ProductImage[]
   variants           ProductVariant[]
   user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  boutique           Boutique            @relation(fields: [boutiqueId], references: [id])
   stockAlertSettings StockAlertSetting[]
   weeklySummaries    WeeklySummary[]
 
   @@index([userId])
+  @@index([boutiqueId])
+  @@index([boutiqueId, deletedAt])
+  @@index([boutiqueId, deletedAt, createdAt(sort: Desc)])
   @@map("products")
 }
 
@@ -149,32 +186,39 @@ model AttributeDefinition {
   displayOrder           Int                     @default(0) @map("display_order")
   isRequired             Boolean                 @default(false) @map("is_required")
   userId                 String                  @map("user_id") @db.Uuid
+  boutiqueId             String                  @map("boutique_id") @db.Uuid
   user                   User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  boutique               Boutique                @relation(fields: [boutiqueId], references: [id])
   variantAttributeValues VariantAttributeValue[]
 
-  @@unique([userId, category, name])
+  @@unique([boutiqueId, category, name])
+  @@index([boutiqueId])
   @@map("attribute_definitions")
 }
 
 model ProductVariant {
   id                     String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  sku                    String                  @unique @db.VarChar(100)
+  sku                    String                  @db.VarChar(100)
   costPrice              Int?                    @map("cost_price")
   createdAt              DateTime                @default(now()) @map("created_at")
   deletedAt              DateTime?               @map("deleted_at")
   imageId                String?                 @map("image_id") @db.Uuid
   isActive               Boolean                 @default(true) @map("is_active")
   productId              String                  @map("product_id") @db.Uuid
+  boutiqueId             String                  @map("boutique_id") @db.Uuid
   sellPrice              Int?                    @map("sell_price")
   stockQuantity          Int                     @default(0) @map("stock_quantity")
   updatedAt              DateTime                @updatedAt @map("updated_at")
   orderItems             OrderItem[]
   image                  ProductImage?           @relation(fields: [imageId], references: [id])
   product                Product                 @relation(fields: [productId], references: [id], onDelete: Cascade)
+  boutique               Boutique                @relation(fields: [boutiqueId], references: [id])
   stockAlertSettings     StockAlertSetting[]
   variantAttributeValues VariantAttributeValue[]
 
+  @@unique([boutiqueId, sku])
   @@index([productId])
+  @@index([boutiqueId])
   @@map("product_variants")
 }
 
@@ -195,19 +239,22 @@ model StockAlertSetting {
   id        String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   threshold Int             @default(5)
   isActive  Boolean         @default(true) @map("is_active")
-  productId String          @map("product_id") @db.Uuid
-  userId    String          @map("user_id") @db.Uuid
-  variantId String?         @map("variant_id") @db.Uuid
-  product   Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
-  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  variant   ProductVariant? @relation(fields: [variantId], references: [id])
+  productId  String          @map("product_id") @db.Uuid
+  userId     String          @map("user_id") @db.Uuid
+  variantId  String?         @map("variant_id") @db.Uuid
+  boutiqueId String          @map("boutique_id") @db.Uuid
+  product    Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  variant    ProductVariant? @relation(fields: [variantId], references: [id])
+  boutique   Boutique        @relation(fields: [boutiqueId], references: [id])
 
+  @@index([boutiqueId])
   @@map("stock_alert_settings")
 }
 
 model Order {
   id             String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  status         String      @default("CONFIRMED") @db.VarChar(20)
+  status         String      @default("PENDING") @db.VarChar(20)
   source         String      @default("MANUAL") @db.VarChar(20)
   notes          String?
   adCampaignId   String?     @map("ad_campaign_id") @db.Uuid
@@ -221,17 +268,23 @@ model Order {
   userId         String      @map("user_id") @db.Uuid
   discountAmount Int         @default(0) @map("discount_amount")
   adSpend        Int         @default(0) @map("ad_spend")
-  orderNumber    String?     @unique(map: "idx_orders_number") @map("order_number") @db.VarChar(50)
+  orderNumber    String?     @map("order_number") @db.VarChar(50)
+  boutiqueId     String      @map("boutique_id") @db.Uuid
   invoice        Invoice?
   items          OrderItem[]
   adCampaign     AdCampaign? @relation(fields: [adCampaignId], references: [id])
   customer       Customer?   @relation(fields: [customerId], references: [id])
   user           User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  boutique       Boutique    @relation(fields: [boutiqueId], references: [id])
   returns        Return[]
 
+  @@unique([boutiqueId, orderNumber], map: "idx_orders_boutique_number")
   @@index([userId, createdAt(sort: Desc)])
   @@index([customerId])
   @@index([adCampaignId])
+  @@index([boutiqueId])
+  @@index([boutiqueId, deletedAt])
+  @@index([boutiqueId, deletedAt, status])
   @@map("orders")
 }
 
@@ -270,11 +323,13 @@ model Return {
   refundAmount       Int       @map("refund_amount")
   updatedAt          DateTime  @updatedAt @map("updated_at")
   returnShippingCost Int       @default(0) @map("return_shipping_cost")
+  deletedAt          DateTime? @map("deleted_at")
   order              Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
   orderItem          OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
 
   @@index([orderId])
   @@index([status])
+  @@index([deletedAt])
   @@map("returns")
 }
 
@@ -288,10 +343,13 @@ model AdCampaign {
   totalSpend Int       @map("total_spend")
   updatedAt  DateTime  @updatedAt @map("updated_at")
   userId     String    @map("user_id") @db.Uuid
+  boutiqueId String    @map("boutique_id") @db.Uuid
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  boutique   Boutique  @relation(fields: [boutiqueId], references: [id])
   orders     Order[]
 
   @@index([userId], map: "idx_campaigns_user")
+  @@index([boutiqueId])
   @@map("ad_campaigns")
 }
 
@@ -326,13 +384,17 @@ model Customer {
   governorate                 String?   @db.VarChar(100)
   defaultDiscountAmount       Int       @default(0) @map("default_discount_amount")
   defaultDiscountExpiresAt    DateTime? @map("default_discount_expires_at")
+  boutiqueId                  String    @map("boutique_id") @db.Uuid
   user                        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  boutique                    Boutique  @relation(fields: [boutiqueId], references: [id])
   orders                      Order[]
 
   @@index([userId])
   @@index([phone])
   @@index([userId, segment])
   @@index([userId, phone], map: "idx_customers_user_phone")
+  @@index([boutiqueId])
+  @@index([boutiqueId, deletedAt])
   @@map("customers")
 }
 
@@ -353,10 +415,12 @@ model AiGeneration {
   selectedOutput   String?           @map("selected_output")
   tokensUsed       Int?              @map("tokens_used")
   userId           String            @map("user_id") @db.Uuid
+  boutiqueId       String            @map("boutique_id") @db.Uuid
   wasEdited        Boolean           @default(false) @map("was_edited")
   wasUsed          Boolean           @default(false) @map("was_used")
   product          Product?          @relation(fields: [productId], references: [id])
   user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  boutique         Boutique          @relation(fields: [boutiqueId], references: [id])
   session          AiSession?        @relation(fields: [sessionId], references: [id], onDelete: SetNull)
   analyzePhotos    AiSessionPhoto[]  @relation("AnalyzeGeneration")
   enhancePhotos    AiSessionPhoto[]  @relation("EnhanceGeneration")
@@ -364,6 +428,7 @@ model AiGeneration {
   @@index([userId, createdAt(sort: Desc)])
   @@index([promptVersion, wasUsed])
   @@index([sessionId])
+  @@index([boutiqueId])
   @@map("ai_generations")
 }
 
@@ -374,10 +439,13 @@ model BrandVoiceProfile {
   emojiFrequency   String?  @map("emoji_frequency") @db.VarChar(10)
   languageMix      Json?    @map("language_mix")
   samplePosts      String[] @map("sample_posts")
-  updatedAt        DateTime @updatedAt @map("updated_at")
-  userId           String   @unique @map("user_id") @db.Uuid
-  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+  userId           String    @unique @map("user_id") @db.Uuid
+  boutiqueId       String    @map("boutique_id") @db.Uuid
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  boutique         Boutique  @relation(fields: [boutiqueId], references: [id])
 
+  @@index([boutiqueId])
   @@map("brand_voice_profiles")
 }
 
@@ -393,13 +461,16 @@ model AiSession {
   abandonedAt         DateTime?           @map("abandoned_at")
   totalCostMillicents Int                 @default(0) @map("total_cost_millicents")
   clientMetadata      Json?               @map("client_metadata")
+  boutiqueId          String              @map("boutique_id") @db.Uuid
   user                User                @relation(fields: [userId], references: [id], onDelete: Cascade)
   product             Product?            @relation(fields: [productId], references: [id], onDelete: SetNull)
+  boutique            Boutique            @relation(fields: [boutiqueId], references: [id])
   photos              AiSessionPhoto[]
   generations         AiGeneration[]
 
   @@index([userId, status])
   @@index([status, lastActivityAt])
+  @@index([boutiqueId])
   @@map("ai_sessions")
 }
 
@@ -438,9 +509,12 @@ model ProcessedImage {
   productId         String?  @map("product_id") @db.Uuid
   resultUrl         String?  @map("result_url")
   userId            String   @map("user_id") @db.Uuid
+  boutiqueId        String    @map("boutique_id") @db.Uuid
   product           Product? @relation(fields: [productId], references: [id])
   user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  boutique          Boutique  @relation(fields: [boutiqueId], references: [id])
 
+  @@index([boutiqueId])
   @@map("processed_images")
 }
 
@@ -461,11 +535,14 @@ model WeeklySummary {
   userId            String    @map("user_id") @db.Uuid
   weekEnd           DateTime  @map("week_end") @db.Date
   weekStart         DateTime  @map("week_start") @db.Date
+  boutiqueId        String    @map("boutique_id") @db.Uuid
   bestProduct       Product?  @relation(fields: [bestProductId], references: [id])
   user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  boutique          Boutique  @relation(fields: [boutiqueId], references: [id])
 
-  @@unique([userId, weekStart])
+  @@unique([boutiqueId, weekStart])
   @@index([userId, weekStart(sort: Desc)])
+  @@index([boutiqueId])
   @@map("weekly_summaries")
 }
 
@@ -480,11 +557,14 @@ model Notification {
   error     String?
   createdAt DateTime  @default(now()) @map("created_at")
   readAt    DateTime? @map("read_at")
-  sentAt    DateTime? @map("sent_at")
-  userId    String    @map("user_id") @db.Uuid
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sentAt     DateTime? @map("sent_at")
+  userId     String    @map("user_id") @db.Uuid
+  boutiqueId String    @map("boutique_id") @db.Uuid
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  boutique   Boutique  @relation(fields: [boutiqueId], references: [id])
 
   @@index([userId, readAt])
+  @@index([boutiqueId])
   @@map("notifications")
 }
 
@@ -510,12 +590,15 @@ model NotificationCooldown {
   id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   entityId         String?  @map("entity_id") @db.VarChar(255)
   lastSentAt       DateTime @map("last_sent_at")
-  notificationType String   @map("notification_type") @db.VarChar(50)
-  userId           String   @map("user_id") @db.Uuid
-  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  notificationType String    @map("notification_type") @db.VarChar(50)
+  userId           String    @map("user_id") @db.Uuid
+  boutiqueId       String    @map("boutique_id") @db.Uuid
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  boutique         Boutique  @relation(fields: [boutiqueId], references: [id])
 
-  @@unique([userId, notificationType, entityId])
+  @@unique([boutiqueId, notificationType, entityId])
   @@index([userId, notificationType, entityId])
+  @@index([boutiqueId])
   @@map("notification_cooldowns")
 }
 

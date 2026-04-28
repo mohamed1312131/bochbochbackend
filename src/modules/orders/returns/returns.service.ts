@@ -1,14 +1,14 @@
-import { PrismaClient } from '@prisma/client'
+import type { ExtendedPrismaClient } from '../../../plugins/prisma'
 import { assertOwnership } from '../../../utils/assert-ownership'
 import { BadRequestError, NotFoundError } from '../../../utils/errors'
 import type { CreateReturnInput, UpdateReturnStatusInput } from './returns.schema'
 
 export class ReturnService {
-  constructor(private prisma: PrismaClient) {}
+  constructor(private prisma: ExtendedPrismaClient) {}
 
-  async list(orderId: string, userId: string) {
+  async list(orderId: string, userId: string, boutiqueId: string) {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, deletedAt: null },
+      where: { id: orderId, boutiqueId, deletedAt: null },
     })
 
     if (!order) throw new NotFoundError('Order not found.')
@@ -20,9 +20,9 @@ export class ReturnService {
     })
   }
 
-  async create(orderId: string, userId: string, input: CreateReturnInput) {
+  async create(orderId: string, userId: string, boutiqueId: string, input: CreateReturnInput) {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, deletedAt: null },
+      where: { id: orderId, boutiqueId, deletedAt: null },
       include: { items: true },
     })
 
@@ -98,10 +98,11 @@ export class ReturnService {
     orderId: string,
     returnId: string,
     userId: string,
+    boutiqueId: string,
     input: UpdateReturnStatusInput
   ) {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, deletedAt: null },
+      where: { id: orderId, boutiqueId, deletedAt: null },
     })
 
     if (!order) throw new NotFoundError('Order not found.')

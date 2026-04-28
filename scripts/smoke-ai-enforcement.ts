@@ -1,5 +1,15 @@
 import 'dotenv/config'
 
+// TODO(vitest-migration): This smoke depends on the `_test-enforcement/*`
+// debug endpoints defined in src/modules/ai/ai.routes.ts. Those endpoints
+// are a production risk and must be removed, but doing so would delete
+// coverage of: quota headers (X-AI-Quota-*), 402 exhaustion, 503 cost
+// ceiling, 401 precedence, per-feature quota isolation, middleware order,
+// and the SOFT_LOCKED read-path invariant. Migrate those invariants to
+// hermetic unit tests at tests/unit/middleware/ai-enforcement.test.ts
+// (vitest) BEFORE the `_test-enforcement/*` routes are removed. Tracked
+// as a follow-up PR — see AI_MODULE.md.
+//
 // Smoke test — exercises the AI enforcement middleware chain end-to-end.
 // Run with: npm run smoke:enforcement
 //

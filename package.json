@@ -13,6 +13,8 @@
     "smoke:photos": "tsx scripts/smoke-ai-photos.ts",
     "smoke:analyze": "tsx scripts/smoke-ai-analyze.ts",
     "smoke:captions": "tsx scripts/smoke-ai-captions.ts",
+    "smoke:state": "tsx scripts/smoke-ai-state.ts",
+    "backfill:boutiques": "tsx src/scripts/backfill-boutiques.ts",
     "build": "tsc",
     "start": "node dist/server.js",
     "db:generate": "prisma generate",
@@ -34,6 +36,8 @@
     "@sentry/node": "^8.7.0",
     "bcryptjs": "^2.4.3",
     "cloudinary": "^2.9.0",
+    "date-fns": "^4.1.0",
+    "date-fns-tz": "^3.2.0",
     "dotenv": "^17.4.1",
     "fastify": "^5.8.4",
     "fastify-plugin": "^5.1.0",
@@ -54,6 +58,6 @@
     "form-data": "^4.0.5",
     "prisma": "^5.13.0",
     "tsx": "^4.21.0",
-    "typescript": "^5.4.5"
+    "typescript": "^5.9.3"
   }
 }

@@ -434,7 +434,7 @@ idle
 
 **Every state has an error exit.** On any error: store session as `FAILED`, user sees mapped error message, can restart or return to prior state. Detailed mapping in §20.
 
-**Session timeout:** 30 minutes of inactivity → mark session `ABANDONED`. The session can be resumed if seller returns within 24h (rehydrates state from `AiSession` row).
+**Session timeout:** 1 hour of inactivity → mark session `ABANDONED`. The session can be resumed if seller returns within 24h (rehydrates state from `AiSession` row).
 
 ---
 
@@ -533,7 +533,7 @@ This document describes the code that actually exists. If something here contrad
 | Per-user monthly quotas | Shipped | smoke:quota (7 checks) |
 | Global daily cost ceiling | Shipped | smoke:cost (6 checks) |
 | Per-provider circuit breaker | Shipped | smoke:breaker (9 checks) |
-| Enforcement middleware | Shipped | smoke:enforcement (7 checks) |
+| Enforcement middleware | Shipped | smoke:enforcement (7 checks) — TODO(vitest-migration): depends on debug routes; migrate to unit tests before removing them |
 | Photo upload + dedup | Shipped | smoke:photos (7 checks) |
 | Analyze (real Gemini) | Shipped | smoke:analyze (8 checks) |
 | Photo cleanup cron | **Deferred** | — |
@@ -1210,7 +1210,7 @@ All under `scripts/`. Run via `npm run smoke:{name}`. Each loads `dotenv/config`
 | `smoke-ai-cost.ts` | 6 | Redis | CostTracker ceiling + accumulator, TTLs, zero-cost no-op |
 | `smoke-ai-breaker.ts` | 9 | Redis | Full state machine incl. HALF_OPEN probe contention |
 | `smoke-ai-sessions.ts` | 6 | Postgres | CRUD + ownership + idempotency + state transitions |
-| `smoke-ai-enforcement.ts` | 7 | Postgres + Redis | Middleware chain via `app.inject` — 200/402/503/401 paths |
+| `smoke-ai-enforcement.ts` | 7 | Postgres + Redis | Middleware chain via `app.inject` — 200/402/503/401 paths. **TODO(vitest-migration):** depends on `/_test-enforcement/*` debug routes. Migrate invariants to hermetic unit tests before those routes are removed. |
 | `smoke-ai-photos.ts` | 7 | Postgres + Redis + Cloudinary | Upload + dedup + cap + ownership + MIME rejection |
 | `smoke-ai-analyze.ts` | 8 | Postgres + Redis + Cloudinary + **Gemini** | Real Gemini call end-to-end (~$0.0002/run) |
 

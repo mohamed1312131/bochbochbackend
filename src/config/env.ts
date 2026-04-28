@@ -5,6 +5,7 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().default(3000),
   HOST: z.string().default('0.0.0.0'),
+  CORS_ORIGINS: z.string().optional().describe('Comma-separated list of allowed origins for production'),
 
   // Database
   DATABASE_URL: z.string().url(),
@@ -52,6 +53,12 @@ const envSchema = z.object({
 
   // Sentry
   SENTRY_DSN: z.string().optional(),
+  SENTRY_ENV: z.string().optional(),
+  SENTRY_RELEASE: z.string().optional(),
+  SENTRY_FORCE_ENABLE: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform(v => v === 'true'),
 
   // PostHog
   POSTHOG_API_KEY: z.string().optional(),
@@ -72,6 +79,12 @@ const envSchema = z.object({
 
   // Admin
   ADMIN_ALLOWED_IPS: z.string().default('127.0.0.1'),
+
+  // Phone OTP via SMS — cut from v1 scope, kept dormant for v1.x
+  PHONE_OTP_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform(v => v === 'true'),
 
   // Trial
   TRIAL_DAYS: z.coerce.number().default(30),

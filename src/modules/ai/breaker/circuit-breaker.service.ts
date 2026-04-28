@@ -22,6 +22,7 @@
 //   60s cooldown before half-open probe
 
 import type Redis from 'ioredis'
+import * as Sentry from '@sentry/node'
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -83,6 +84,7 @@ export class CircuitBreaker {
       if (Number.isNaN(openUntilMs as number)) openUntilMs = null
     } catch (err) {
       console.error('[CircuitBreaker] Redis MGET failed — failing closed:', err)
+      Sentry.captureException(err, { tags: { subsystem: 'ai-breaker' } })
       return { state: 'CLOSED' }
     }
 
@@ -134,6 +136,7 @@ export class CircuitBreaker {
       // CLOSED + success = no action
     } catch (err) {
       console.error('[CircuitBreaker] recordSuccess failed — continuing:', err)
+      Sentry.captureException(err, { tags: { subsystem: 'ai-breaker' } })
     }
   }
 
@@ -175,6 +178,7 @@ export class CircuitBreaker {
       }
     } catch (err) {
       console.error('[CircuitBreaker] recordFailure failed — continuing:', err)
+      Sentry.captureException(err, { tags: { subsystem: 'ai-breaker' } })
     }
   }
 

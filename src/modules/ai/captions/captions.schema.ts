@@ -62,9 +62,17 @@ export type CaptionVariation = z.infer<typeof captionVariationSchema>
 // ─── Full Gemini response schema ──────────────────────────────────────────
 
 export const captionsResultSchema = z.object({
-  variations: z.array(captionVariationSchema).length(5),
+  variations: z.array(captionVariationSchema).min(3).max(5),
   best_posting_time: z.string().min(3).max(50),
   confidence: z.enum(['high', 'medium', 'low']),
+  /**
+   * Set by the service after per-variation filtering.
+   * true → fewer than 5 variations survived validation (3 or 4).
+   * false → all 5 valid (normal path).
+   * Gemini never supplies this field; `.default(false)` keeps the raw
+   * parse step happy while the service always overrides it explicitly.
+   */
+  partial: z.boolean().default(false),
 })
 
 export type CaptionsResult = z.infer<typeof captionsResultSchema>
@@ -80,6 +88,8 @@ export const GEMINI_CAPTIONS_RESPONSE_SCHEMA = {
   properties: {
     variations: {
       type: 'array',
+      minItems: 5,
+      maxItems: 5,
       items: {
         type: 'object',
         properties: {
@@ -93,18 +103,40 @@ export const GEMINI_CAPTIONS_RESPONSE_SCHEMA = {
               'story_based',
             ],
           },
-          text: { type: 'string' },
+          text: {
+            type: 'string',
+            minLength: 10,
+            maxLength: 500,
+          },
           hashtags: {
             type: 'array',
-            items: { type: 'string' },
+            minItems: 2,
+            maxItems: 8,
+            items: {
+              type: 'string',
+              minLength: 2,
+              maxLength: 40,
+            },
           },
-          emoji_count: { type: 'integer' },
-          call_to_action: { type: 'string' },
+          emoji_count: {
+            type: 'integer',
+            minimum: 0,
+            maximum: 20,
+          },
+          call_to_action: {
+            type: 'string',
+            minLength: 3,
+            maxLength: 100,
+          },
         },
         required: ['style', 'text', 'hashtags', 'emoji_count', 'call_to_action'],
       },
     },
-    best_posting_time: { type: 'string' },
+    best_posting_time: {
+      type: 'string',
+      minLength: 3,
+      maxLength: 50,
+    },
     confidence: {
       type: 'string',
       enum: ['high', 'medium', 'low'],
@@ -251,6 +283,12 @@ export interface CaptionsRouteResponse {
   variations: CaptionVariation[]
   bestPostingTime: string
   confidence: CaptionsResult['confidence']
+  /**
+   * true when fewer than 5 variations survived validation (3 or 4).
+   * Flutter should render a degraded-state hint rather than pretending
+   * partial output is the normal result.
+   */
+  partial: boolean
   tokensUsed: number | null
   costMillicents: number
   generatedAt: string

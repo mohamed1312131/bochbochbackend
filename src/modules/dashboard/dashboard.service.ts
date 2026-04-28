@@ -1,18 +1,18 @@
-import { PrismaClient } from '@prisma/client'
+import type { ExtendedPrismaClient } from '../../plugins/prisma'
 import { ProfitService } from '../profit/profit.service'
 
 export class DashboardService {
   private profitService: ProfitService
 
-  constructor(private prisma: PrismaClient) {
+  constructor(private prisma: ExtendedPrismaClient) {
     this.profitService = new ProfitService(prisma)
   }
 
-  async getDashboard(userId: string) {
+  async getDashboard(userId: string, boutiqueId: string) {
     // Run today stats and low stock in parallel
     const [todayResult, lowStock] = await Promise.all([
-      this.profitService.getSummary(userId, { period: 'today' }),
-      this.getLowStockProducts(userId),
+      this.profitService.getSummary(userId, boutiqueId, { period: 'today' }),
+      this.getLowStockProducts(userId, boutiqueId),
     ])
 
     // Dashboard-specific insights — add low stock alert
@@ -36,7 +36,7 @@ export class DashboardService {
     }
   }
 
-  private async getLowStockProducts(userId: string) {
+  private async getLowStockProducts(userId: string, boutiqueId: string) {
     const rows = await this.prisma.$queryRaw<any[]>`
       SELECT
         p.id          AS product_id,
@@ -50,6 +50,7 @@ export class DashboardService {
       LEFT JOIN stock_alert_settings sas
         ON sas.variant_id = pv.id AND sas.is_active = true
       WHERE p.user_id = ${userId}::uuid
+        AND p.boutique_id = ${boutiqueId}::uuid
         AND p.deleted_at IS NULL
         AND p.is_active = true
         AND pv.deleted_at IS NULL

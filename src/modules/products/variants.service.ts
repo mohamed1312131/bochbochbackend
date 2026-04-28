@@ -1,11 +1,11 @@
-import { PrismaClient } from '@prisma/client'
+import type { ExtendedPrismaClient } from '../../plugins/prisma'
 import { assertOwnership } from '../../utils/assert-ownership'
 import { BadRequestError, NotFoundError } from '../../utils/errors'
 import { generateSku, regenerateSkuOnPromotion } from './sku/sku.service'
 import type { CreateVariantInput, UpdateVariantInput } from './variants.schema'
 
 export class VariantService {
-  constructor(private prisma: PrismaClient) {}
+  constructor(private prisma: ExtendedPrismaClient) {}
 
   private formatVariant(variant: any, baseCostPrice: number, baseSellPrice: number) {
     return {
@@ -29,9 +29,9 @@ export class VariantService {
 
   // ─── List ──────────────────────────────────────────────────────────────────
 
-  async list(productId: string, userId: string) {
+  async list(productId: string, userId: string, boutiqueId: string) {
     const product = await this.prisma.product.findFirst({
-      where: { id: productId, deletedAt: null },
+      where: { id: productId, boutiqueId, deletedAt: null },
     })
 
     if (!product) throw new NotFoundError('Product not found.')
@@ -56,9 +56,9 @@ export class VariantService {
 
   // ─── Create ────────────────────────────────────────────────────────────────
 
-  async create(productId: string, userId: string, input: CreateVariantInput) {
+  async create(productId: string, userId: string, boutiqueId: string, input: CreateVariantInput) {
     const product = await this.prisma.product.findFirst({
-      where: { id: productId, deletedAt: null },
+      where: { id: productId, boutiqueId, deletedAt: null },
       include: {
         variants: {
           where: { deletedAt: null, isActive: true },
@@ -91,14 +91,15 @@ export class VariantService {
     for (const attr of normalizedAttributes) {
       const definition = await this.prisma.attributeDefinition.upsert({
         where: {
-          userId_category_name: {
-            userId,
+          boutiqueId_category_name: {
+            boutiqueId,
             category: product.category ?? 'uncategorized',
             name: attr.name,
           },
         },
         create: {
           userId,
+          boutiqueId,
           category: product.category ?? 'uncategorized',
           name: attr.name,
           type: 'text',
@@ -120,6 +121,7 @@ export class VariantService {
       const variant = await tx.productVariant.create({
         data: {
           productId,
+          boutiqueId,
           sku,
           stockQuantity: input.stockQuantity ?? 0,
           costPrice: input.costPrice ?? null,
@@ -173,10 +175,11 @@ export class VariantService {
     productId: string,
     variantId: string,
     userId: string,
+    boutiqueId: string,
     input: UpdateVariantInput
   ) {
     const product = await this.prisma.product.findFirst({
-      where: { id: productId, deletedAt: null },
+      where: { id: productId, boutiqueId, deletedAt: null },
     })
 
     if (!product) throw new NotFoundError('Product not found.')
@@ -212,9 +215,9 @@ export class VariantService {
 
   // ─── Delete ────────────────────────────────────────────────────────────────
 
-  async delete(productId: string, variantId: string, userId: string) {
+  async delete(productId: string, variantId: string, userId: string, boutiqueId: string) {
     const product = await this.prisma.product.findFirst({
-      where: { id: productId, deletedAt: null },
+      where: { id: productId, boutiqueId, deletedAt: null },
       include: {
         variants: {
           where: { isActive: true, deletedAt: null },

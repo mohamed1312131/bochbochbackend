@@ -15,6 +15,7 @@
 //   - All errors logged to console; Sentry wiring in Step 3.4 middleware
 
 import type Redis from 'ioredis'
+import * as Sentry from '@sentry/node'
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -77,6 +78,7 @@ export class CostTracker {
       if (Number.isNaN(spent)) spent = 0
     } catch (err) {
       console.error('[CostTracker] Redis GET failed — failing open:', err)
+      Sentry.captureException(err, { tags: { subsystem: 'ai-cost-tracker' } })
       return {
         allowed: true,
         spentMillicents: 0,
@@ -105,6 +107,11 @@ export class CostTracker {
       console.error(
         `[CostTracker] Ignoring invalid cost: ${costMillicents} for user ${userId}`,
       )
+      Sentry.captureMessage('CostTracker: invalid cost input', {
+        level: 'warning',
+        tags: { subsystem: 'ai-cost-tracker' },
+        extra: { userId, costMillicents },
+      })
       return
     }
 
@@ -124,6 +131,7 @@ export class CostTracker {
       await pipeline.exec()
     } catch (err) {
       console.error('[CostTracker] Redis INCRBY failed — continuing:', err)
+      Sentry.captureException(err, { tags: { subsystem: 'ai-cost-tracker' } })
     }
   }
 

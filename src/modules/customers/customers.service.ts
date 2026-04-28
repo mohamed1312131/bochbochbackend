@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client'
+import type { ExtendedPrismaClient } from '../../plugins/prisma'
 import { BadRequestError, NotFoundError } from '../../utils/errors'
 import {
   MIN_ORDERS_FOR_PREDICTION,
@@ -14,7 +14,7 @@ import type {
 } from './customers.schema'
 
 export class CustomerService {
-  constructor(private prisma: PrismaClient) {}
+  constructor(private prisma: ExtendedPrismaClient) {}
 
   // ─── Helpers ───────────────────────────────────────────────────────────────
 
@@ -43,12 +43,13 @@ export class CustomerService {
 
   // ─── List ──────────────────────────────────────────────────────────────────
 
-  async list(userId: string, query: ListCustomersQuery) {
+  async list(userId: string, boutiqueId: string, query: ListCustomersQuery) {
     const { limit, q } = query
 
     // Fetch customers with search filter
     const whereClause: any = {
       userId,
+      boutiqueId,
       deletedAt: null,
     }
 
@@ -104,6 +105,7 @@ export class CustomerService {
         GROUP BY r.order_item_id
       ) ret ON ret.order_item_id = oi.id
       WHERE o.customer_id = ANY(${customerIds}::uuid[])
+        AND o.boutique_id = ${boutiqueId}::uuid
         AND o.status != 'CANCELLED'
         AND o.deleted_at IS NULL
       GROUP BY o.customer_id
@@ -149,7 +151,7 @@ export class CustomerService {
 
   // ─── Search (auto-fill) ────────────────────────────────────────────────────
 
-  async search(userId: string, input: SearchCustomersInput) {
+  async search(userId: string, boutiqueId: string, input: SearchCustomersInput) {
     const { query } = input
 
     let customers: any[]
@@ -163,6 +165,7 @@ export class CustomerService {
           default_discount_amount, default_discount_expires_at
         FROM customers
         WHERE user_id = ${userId}::uuid
+          AND boutique_id = ${boutiqueId}::uuid
           AND phone LIKE ${normalized}
           AND deleted_at IS NULL
         ORDER BY name ASC
@@ -176,6 +179,7 @@ export class CustomerService {
           default_discount_amount, default_discount_expires_at
         FROM customers
         WHERE user_id = ${userId}::uuid
+          AND boutique_id = ${boutiqueId}::uuid
           AND name ILIKE ${'%' + query + '%'}
           AND deleted_at IS NULL
         ORDER BY name ASC
@@ -200,10 +204,10 @@ export class CustomerService {
 
   // ─── Get by ID ─────────────────────────────────────────────────────────────
 
-  async getById(customerId: string, userId: string) {
-    // Ownership enforced via userId in WHERE — not assertOwnership util
+  async getById(customerId: string, userId: string, boutiqueId: string) {
+    // Ownership enforced via userId + boutiqueId in WHERE
     const customer = await this.prisma.customer.findFirst({
-      where: { id: customerId, userId, deletedAt: null },
+      where: { id: customerId, userId, boutiqueId, deletedAt: null },
     })
 
     if (!customer) throw new NotFoundError('Customer not found.')
@@ -231,6 +235,7 @@ export class CustomerService {
       ) ret ON ret.order_item_id = oi.id
       WHERE o.customer_id = ${customerId}::uuid
         AND o.user_id = ${userId}::uuid
+        AND o.boutique_id = ${boutiqueId}::uuid
         AND o.status != 'CANCELLED'
         AND o.deleted_at IS NULL
     `
@@ -257,6 +262,7 @@ export class CustomerService {
         SELECT created_at FROM orders
         WHERE customer_id = ${customerId}::uuid
           AND user_id = ${userId}::uuid
+          AND boutique_id = ${boutiqueId}::uuid
           AND status != 'CANCELLED'
           AND deleted_at IS NULL
         ORDER BY created_at ASC
@@ -299,6 +305,7 @@ export class CustomerService {
       JOIN orders o ON o.id = oi.order_id
       WHERE o.customer_id = ${customerId}::uuid
         AND o.user_id = ${userId}::uuid
+        AND o.boutique_id = ${boutiqueId}::uuid
         AND o.status != 'CANCELLED'
         AND o.deleted_at IS NULL
       ORDER BY oi.product_id, o.created_at DESC
@@ -342,10 +349,10 @@ export class CustomerService {
 
   // ─── Update ────────────────────────────────────────────────────────────────
 
-  async update(customerId: string, userId: string, input: UpdateCustomerInput) {
-    // Ownership enforced via userId in WHERE
+  async update(customerId: string, userId: string, boutiqueId: string, input: UpdateCustomerInput) {
+    // Ownership enforced via userId + boutiqueId in WHERE
     const customer = await this.prisma.customer.findFirst({
-      where: { id: customerId, userId, deletedAt: null },
+      where: { id: customerId, userId, boutiqueId, deletedAt: null },
     })
 
     if (!customer) throw new NotFoundError('Customer not found.')
@@ -389,11 +396,12 @@ export class CustomerService {
   async getOrders(
     customerId: string,
     userId: string,
+    boutiqueId: string,
     query: ListCustomerOrdersQuery
   ) {
-    // Verify customer belongs to user
+    // Verify customer belongs to user + boutique
     const customer = await this.prisma.customer.findFirst({
-      where: { id: customerId, userId, deletedAt: null },
+      where: { id: customerId, userId, boutiqueId, deletedAt: null },
     })
 
     if (!customer) throw new NotFoundError('Customer not found.')
@@ -403,6 +411,7 @@ export class CustomerService {
     const where: any = {
       customerId,
       userId,
+      boutiqueId,
       deletedAt: null,
     }
 

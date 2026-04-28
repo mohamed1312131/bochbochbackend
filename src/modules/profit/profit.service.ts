@@ -1,10 +1,16 @@
-import { PrismaClient } from '@prisma/client'
+import type { ExtendedPrismaClient } from '../../plugins/prisma'
 import { BadRequestError } from '../../utils/errors'
+import {
+  startOfDayTunisia,
+  endOfDayTunisia,
+  startOfWeekTunisia,
+  startOfMonthTunisia,
+} from '../../utils/datetime'
 import type { ResolvedPeriod, ProfitSummaryData, TrendGranularity } from './profit.types'
 import type { ProfitQuery } from './profit.schema'
 
 export class ProfitService {
-  constructor(private prisma: PrismaClient) {}
+  constructor(private prisma: ExtendedPrismaClient) {}
 
   // ─── Period resolution ────────────────────────────────────────────────────
 
@@ -12,24 +18,22 @@ export class ProfitService {
     const now = new Date()
 
     if (query.period === 'today' || (!query.period && !query.from && !query.to)) {
-      const from = this.startOfDay(now)
-      const to = this.endOfDay(now)
-      return { from, to, label: 'Today' }
+      return { from: startOfDayTunisia(now), to: endOfDayTunisia(now), label: 'Today' }
     }
 
     if (query.period === 'week') {
-      const from = this.startOfWeek(now)
-      const to = this.endOfDay(now)
-      return { from, to, label: 'This Week' }
+      return { from: startOfWeekTunisia(now), to: endOfDayTunisia(now), label: 'This Week' }
     }
 
     if (query.period === 'month') {
-      const from = this.startOfMonth(now)
-      const to = this.endOfDay(now)
       return {
-        from,
-        to,
-        label: now.toLocaleString('en-US', { month: 'long', year: 'numeric' }),
+        from: startOfMonthTunisia(now),
+        to: endOfDayTunisia(now),
+        label: now.toLocaleString('en-US', {
+          month: 'long',
+          year: 'numeric',
+          timeZone: 'Africa/Tunis',
+        }),
       }
     }
 
@@ -53,34 +57,6 @@ export class ProfitService {
     }
 
     return { from, to, label: 'Custom Range' }
-  }
-
-  private startOfDay(date: Date): Date {
-    const d = new Date(date)
-    d.setHours(0, 0, 0, 0)
-    return d
-  }
-
-  private endOfDay(date: Date): Date {
-    const d = new Date(date)
-    d.setHours(23, 59, 59, 999)
-    return d
-  }
-
-  private startOfWeek(date: Date): Date {
-    const d = new Date(date)
-    const day = d.getDay()
-    const diff = d.getDate() - day + (day === 0 ? -6 : 1)
-    d.setDate(diff)
-    d.setHours(0, 0, 0, 0)
-    return d
-  }
-
-  private startOfMonth(date: Date): Date {
-    const d = new Date(date)
-    d.setDate(1)
-    d.setHours(0, 0, 0, 0)
-    return d
   }
 
   // ─── Granularity ──────────────────────────────────────────────────────────
@@ -148,7 +124,7 @@ export class ProfitService {
 
   // ─── Summary ──────────────────────────────────────────────────────────────
 
-  async getSummary(userId: string, query: ProfitQuery) {
+  async getSummary(userId: string, boutiqueId: string, query: ProfitQuery) {
     const period = this.resolvePeriod(query)
 
     // Compute previous period (same duration, immediately before)
@@ -166,6 +142,7 @@ export class ProfitService {
         COUNT(DISTINCT o.id)                   AS order_count
       FROM orders o
       WHERE o.user_id = ${userId}::uuid
+        AND o.boutique_id = ${boutiqueId}::uuid
         AND o.status != 'CANCELLED'
         AND o.deleted_at IS NULL
         AND o.created_at BETWEEN ${prevPeriodFrom} AND ${prevPeriodTo}
@@ -178,6 +155,7 @@ export class ProfitService {
       FROM returns r
       JOIN orders o ON o.id = r.order_id
       WHERE o.user_id = ${userId}::uuid
+        AND o.boutique_id = ${boutiqueId}::uuid
         AND r.status = 'APPROVED'
         AND r.approved_at BETWEEN ${prevPeriodFrom} AND ${prevPeriodTo}
     `
@@ -193,6 +171,7 @@ export class ProfitService {
         COUNT(DISTINCT o.id)                   AS order_count
       FROM orders o
       WHERE o.user_id = ${userId}::uuid
+        AND o.boutique_id = ${boutiqueId}::uuid
         AND o.status != 'CANCELLED'
         AND o.deleted_at IS NULL
         AND o.created_at BETWEEN ${period.from} AND ${period.to}
@@ -207,6 +186,7 @@ export class ProfitService {
       FROM returns r
       JOIN orders o ON o.id = r.order_id
       WHERE o.user_id = ${userId}::uuid
+        AND o.boutique_id = ${boutiqueId}::uuid
         AND r.status = 'APPROVED'
         AND r.approved_at BETWEEN ${period.from} AND ${period.to}
     `
@@ -216,6 +196,7 @@ export class ProfitService {
       SELECT COALESCE(SUM(c.total_spend), 0) AS campaign_spend
       FROM ad_campaigns c
       WHERE c.user_id = ${userId}::uuid
+        AND c.boutique_id = ${boutiqueId}::uuid
         AND c.start_date <= ${period.to}
         AND (c.end_date IS NULL OR c.end_date >= ${period.from})
     `
@@ -230,6 +211,7 @@ export class ProfitService {
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
       WHERE o.user_id = ${userId}::uuid
+        AND o.boutique_id = ${boutiqueId}::uuid
         AND o.status != 'CANCELLED'
         AND o.deleted_at IS NULL
         AND o.created_at BETWEEN ${period.from} AND ${period.to}
@@ -340,7 +322,7 @@ export class ProfitService {
 
   // ─── By Product ───────────────────────────────────────────────────────────
 
-  async getByProduct(userId: string, query: ProfitQuery) {
+  async getByProduct(userId: string, boutiqueId: string, query: ProfitQuery) {
     const period = this.resolvePeriod(query)
 
     const rows = await this.prisma.$queryRaw<any[]>`
@@ -366,6 +348,7 @@ export class ProfitService {
         GROUP BY r.order_item_id
       ) ret ON ret.order_item_id = oi.id
       WHERE o.user_id = ${userId}::uuid
+        AND o.boutique_id = ${boutiqueId}::uuid
         AND o.status != 'CANCELLED'
         AND o.deleted_at IS NULL
         AND o.created_at BETWEEN ${period.from} AND ${period.to}
@@ -392,7 +375,7 @@ export class ProfitService {
 
   // ─── Trend ────────────────────────────────────────────────────────────────
 
-  async getTrend(userId: string, query: ProfitQuery) {
+  async getTrend(userId: string, boutiqueId: string, query: ProfitQuery) {
     const period = this.resolvePeriod(query)
     const granularity = this.resolveGranularity(period.from, period.to)
 
@@ -410,6 +393,7 @@ export class ProfitService {
           COUNT(o.id) AS order_count
         FROM orders o
         WHERE o.user_id = ${userId}::uuid
+          AND o.boutique_id = ${boutiqueId}::uuid
           AND o.status != 'CANCELLED'
           AND o.deleted_at IS NULL
           AND o.created_at BETWEEN ${period.from} AND ${period.to}
@@ -428,6 +412,7 @@ export class ProfitService {
           COUNT(o.id) AS order_count
         FROM orders o
         WHERE o.user_id = ${userId}::uuid
+          AND o.boutique_id = ${boutiqueId}::uuid
           AND o.status != 'CANCELLED'
           AND o.deleted_at IS NULL
           AND o.created_at BETWEEN ${period.from} AND ${period.to}
@@ -446,6 +431,7 @@ export class ProfitService {
           COUNT(o.id) AS order_count
         FROM orders o
         WHERE o.user_id = ${userId}::uuid
+          AND o.boutique_id = ${boutiqueId}::uuid
           AND o.status != 'CANCELLED'
           AND o.deleted_at IS NULL
           AND o.created_at BETWEEN ${period.from} AND ${period.to}
@@ -528,7 +514,7 @@ export class ProfitService {
     return points
   }
 
-  async getBestDay(userId: string, query: ProfitQuery) {
+  async getBestDay(userId: string, boutiqueId: string, query: ProfitQuery) {
     const period = this.resolvePeriod(query)
 
     const rows = await this.prisma.$queryRaw<any[]>`
@@ -539,6 +525,7 @@ export class ProfitService {
         COALESCE(SUM(o.total_revenue - o.discount_amount), 0) AS net_revenue
       FROM orders o
       WHERE o.user_id = ${userId}::uuid
+        AND o.boutique_id = ${boutiqueId}::uuid
         AND o.status != 'CANCELLED'
         AND o.deleted_at IS NULL
         AND o.created_at BETWEEN ${period.from} AND ${period.to}

@@ -10,7 +10,7 @@ export default async function dashboardRoutes(fastify: FastifyInstance) {
   fastify.get(
     '/',
     async (request: FastifyRequest, reply: FastifyReply) => {
-      const result = await dashboardService.getDashboard(request.userId)
+      const result = await dashboardService.getDashboard(request.userId, request.boutiqueId)
       reply.send(result)
     }
   )

@@ -10,10 +10,14 @@ import 'dotenv/config'
 //   4. Photos' analyzeGenerationId populated
 //   5. Session lastActivityAt bumped, totalCostMillicents incremented
 //   6. Quota incremented
-//   7. Analyze on session with zero photos → 400
-//   8. Analyze on abandoned session → 400
+//   7. Cache hit: re-analyze same session without new photos → 200,
+//      same generationId, X-Analyze-Cached header, no quota charge
+//   8. Cache invalidation: upload new photo → fresh analyze returns 201
+//      with new generationId
+//   9. Analyze on session with zero photos + no prior analyze → 400
+//  10. Analyze on abandoned session → 400
 //
-// COST WARNING: hits real Gemini. ~$0.0002 per run.
+// COST WARNING: hits real Gemini. ~$0.0004 per run (two fresh calls).
 
 import { PrismaClient } from '@prisma/client'
 import Redis from 'ioredis'
@@ -109,7 +113,7 @@ async function run() {
 
   try {
     // ─── 1. Create session ────────────────────────────────────────────────
-    console.log('\n[1/8] Create session')
+    console.log('\n[1/10] Create session')
     const s1 = await inject('POST', '/api/v1/ai/sessions')
     if (s1.statusCode !== 200) {
       throw new Error(`Session create failed: ${s1.statusCode} ${s1.body}`)
@@ -118,13 +122,13 @@ async function run() {
     console.log(`      OK session=${sessionId}`)
 
     // ─── 2. Analyze with zero photos → 400 ────────────────────────────────
-    console.log('\n[2/8] Analyze with zero photos → 400')
+    console.log('\n[2/10] Analyze with zero photos → 400')
     const s2 = await inject('POST', `/api/v1/ai/sessions/${sessionId}/analyze`)
     assert(s2.statusCode === 400, `expected 400, got ${s2.statusCode}: ${s2.body}`)
     console.log('      OK rejected')
 
     // ─── 3. Upload a photo ────────────────────────────────────────────────
-    console.log('\n[3/8] Upload 1 photo')
+    console.log('\n[3/10] Upload 1 photo')
     const mp = buildMultipart(tinyJpeg())
     const s3 = await app.inject({
       method: 'POST',
@@ -136,7 +140,7 @@ async function run() {
     console.log('      OK uploaded')
 
     // ─── 4. Analyze → 201 with full schema ────────────────────────────────
-    console.log('\n[4/8] Analyze — real Gemini call (~$0.0002)')
+    console.log('\n[4/10] Analyze — real Gemini call (~$0.0002)')
     const s4 = await inject('POST', `/api/v1/ai/sessions/${sessionId}/analyze`)
     if (s4.statusCode !== 201) {
       throw new Error(`Analyze failed: ${s4.statusCode} ${s4.body}`)
@@ -182,7 +186,7 @@ async function run() {
     console.log(`      tokens=${r4.tokensUsed} cost=${r4.costMillicents}mc`)
 
     // ─── 5. Verify DB state ───────────────────────────────────────────────
-    console.log('\n[5/8] Verify DB writes')
+    console.log('\n[5/10] Verify DB writes')
     const gen = await prisma.aiGeneration.findUnique({
       where: { id: r4.generationId },
     })
@@ -218,7 +222,7 @@ async function run() {
     console.log('      OK session state')
 
     // ─── 6. Quota was incremented ─────────────────────────────────────────
-    console.log('\n[6/8] Quota incremented')
+    console.log('\n[6/10] Quota incremented')
     const yyyymm = new Date(Date.now() + 3600000)
       .toISOString()
       .slice(0, 7)
@@ -227,26 +231,77 @@ async function run() {
     assert(quotaValue === '1', `quota = 1 after 1 analyze (got ${quotaValue})`)
     console.log('      OK quota=1')
 
-    // ─── 7. Analyze abandoned session → 400 ──────────────────────────────
-    console.log('\n[7/8] Analyze abandoned session → 400')
+    // ─── 7. Cache hit: re-analyze without new photo → 200, same gen, no charge ──
+    console.log('\n[7/10] Re-analyze same session → cache hit (200, no Gemini)')
+    const s7 = await inject('POST', `/api/v1/ai/sessions/${sessionId}/analyze`)
+    assert(s7.statusCode === 200, `expected 200 (cache), got ${s7.statusCode}: ${s7.body}`)
+    assert(
+      s7.headers['x-analyze-cached'] === 'true',
+      `X-Analyze-Cached header present (got ${s7.headers['x-analyze-cached']})`,
+    )
+    const r7 = JSON.parse(s7.body)
+    assert(
+      r7.generationId === r4.generationId,
+      `generationId unchanged on cache hit (got ${r7.generationId}, want ${r4.generationId})`,
+    )
+    // Quota must still be 1 — cache hit does NOT charge.
+    const quotaValue7 = await redis.get(`ai:quota:${user.id}:analyze:${yyyymm}`)
+    assert(quotaValue7 === '1', `quota unchanged on cache hit (got ${quotaValue7})`)
+    console.log(`      OK cache hit: generationId=${r7.generationId} quota=${quotaValue7}`)
+
+    // ─── 8. Upload new photo → fresh analyze runs (201, new gen) ──────────
+    console.log('\n[8/10] Upload new photo + analyze → fresh (real Gemini ~$0.0002)')
+    // Flip a byte mid-JPEG (inside quantization table, well before the EOI
+    // marker) so the SHA-256 differs and dedup doesn't return the first photo.
+    const jpeg2 = tinyJpeg()
+    jpeg2[50] = (jpeg2[50] + 1) & 0xff
+    const mp2 = buildMultipart(jpeg2)
+    const s8upload = await app.inject({
+      method: 'POST',
+      url: `/api/v1/ai/sessions/${sessionId}/photos`,
+      payload: mp2.payload,
+      headers: { Authorization: `Bearer ${token}`, ...mp2.headers },
+    })
+    assert(
+      s8upload.statusCode === 201,
+      `new photo upload failed: ${s8upload.statusCode} ${s8upload.body}`,
+    )
+
+    const s8 = await inject('POST', `/api/v1/ai/sessions/${sessionId}/analyze`)
+    assert(s8.statusCode === 201, `expected 201 (fresh), got ${s8.statusCode}: ${s8.body}`)
+    assert(
+      s8.headers['x-analyze-cached'] !== 'true',
+      'X-Analyze-Cached header must NOT be set on fresh path',
+    )
+    const r8 = JSON.parse(s8.body)
+    assert(
+      r8.generationId !== r4.generationId,
+      `fresh generationId must differ (got ${r8.generationId})`,
+    )
+    const quotaValue8 = await redis.get(`ai:quota:${user.id}:analyze:${yyyymm}`)
+    assert(quotaValue8 === '2', `quota=2 after fresh analyze (got ${quotaValue8})`)
+    console.log(`      OK fresh generationId=${r8.generationId} quota=${quotaValue8}`)
+
+    // ─── 9. Analyze abandoned session → 400 ──────────────────────────────
+    console.log('\n[9/10] Analyze abandoned session → 400')
     await prisma.aiSession.update({
       where: { id: sessionId },
       data: { status: 'ABANDONED', abandonedAt: new Date() },
     })
-    const s7 = await inject('POST', `/api/v1/ai/sessions/${sessionId}/analyze`)
-    assert(s7.statusCode === 400, `expected 400, got ${s7.statusCode}: ${s7.body}`)
+    const s9 = await inject('POST', `/api/v1/ai/sessions/${sessionId}/analyze`)
+    assert(s9.statusCode === 400, `expected 400, got ${s9.statusCode}: ${s9.body}`)
     console.log('      OK rejected')
 
-    // ─── 8. Analyze nonexistent session → 404 ────────────────────────────
-    console.log('\n[8/8] Analyze non-existent session → 404')
-    const s8 = await inject(
+    // ─── 10. Analyze nonexistent session → 404 ───────────────────────────
+    console.log('\n[10/10] Analyze non-existent session → 404')
+    const s10 = await inject(
       'POST',
       '/api/v1/ai/sessions/00000000-0000-4000-a000-000000000000/analyze',
     )
-    assert(s8.statusCode === 404, `expected 404, got ${s8.statusCode}: ${s8.body}`)
+    assert(s10.statusCode === 404, `expected 404, got ${s10.statusCode}: ${s10.body}`)
     console.log('      OK 404')
 
-    console.log('\nAll 8 analyze smoke checks passed.')
+    console.log('\nAll 10 analyze smoke checks passed.')
   } finally {
     await app.close()
     await prisma.aiGeneration.deleteMany({ where: { userId: user.id } })

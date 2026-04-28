@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import type { ExtendedPrismaClient } from '../../plugins/prisma';
 import { randomBytes, randomUUID } from 'crypto';
 import {
   hashPassword,
@@ -19,7 +19,7 @@ import {
 } from '../../utils/errors';
 
 export class AuthService {
-  constructor(private prisma: PrismaClient) {}
+  constructor(private prisma: ExtendedPrismaClient) {}
 
   async register(input: {
     email: string;
@@ -67,6 +67,12 @@ export class AuthService {
           status: 'ACTIVE',
           currentPeriodStart: new Date(),
           currentPeriodEnd: trialEndsAt,
+        },
+      });
+      await tx.boutique.create({
+        data: {
+          userId: newUser.id,
+          name: 'Boutique principale',
         },
       });
       return newUser;
@@ -170,6 +176,12 @@ export class AuthService {
             status: 'ACTIVE',
             currentPeriodStart: new Date(),
             currentPeriodEnd: trialEndsAt,
+          },
+        });
+        await tx.boutique.create({
+          data: {
+            userId: newUser.id,
+            name: 'Boutique principale',
           },
         });
         return newUser;

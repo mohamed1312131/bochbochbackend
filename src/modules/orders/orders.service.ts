@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client'
+import type { ExtendedPrismaClient } from '../../plugins/prisma'
 import { assertOwnership } from '../../utils/assert-ownership'
 import { BadRequestError, ConflictError, NotFoundError } from '../../utils/errors'
 import { normalizeTunisianPhone } from '../../utils/phone'
@@ -9,7 +9,7 @@ import {
 import type { CreateOrderInput, ListOrdersQuery } from './orders.schema'
 
 export class OrderService {
-  constructor(private prisma: PrismaClient) {}
+  constructor(private prisma: ExtendedPrismaClient) {}
 
   // ─── Helpers ───────────────────────────────────────────────────────────────
 
@@ -105,10 +105,10 @@ export class OrderService {
 
   // ─── List ──────────────────────────────────────────────────────────────────
 
-  async list(userId: string, query: ListOrdersQuery) {
+  async list(userId: string, boutiqueId: string, query: ListOrdersQuery) {
     const { cursor, limit, status, from, to } = query
 
-    const where: any = { userId, deletedAt: null }
+    const where: any = { userId, boutiqueId, deletedAt: null }
 
     if (status) where.status = status
     if (from || to) {
@@ -175,9 +175,9 @@ export class OrderService {
 
   // ─── Get by ID ─────────────────────────────────────────────────────────────
 
-  async getById(orderId: string, userId: string) {
+  async getById(orderId: string, userId: string, boutiqueId: string) {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, deletedAt: null },
+      where: { id: orderId, boutiqueId, deletedAt: null },
       include: {
         customer: true,
         items: {
@@ -209,7 +209,7 @@ export class OrderService {
 
   // ─── Create ────────────────────────────────────────────────────────────────
 
-  async create(userId: string, input: CreateOrderInput) {
+  async create(userId: string, boutiqueId: string, input: CreateOrderInput) {
     // 1. Normalize phone
     const normalizedPhone = normalizeTunisianPhone(input.customer.phone)
 
@@ -219,7 +219,7 @@ export class OrderService {
     // 3. Validate ALL product + variant ownership in one query
     const productIds = [...new Set(input.items.map(i => i.productId))]
     const validProducts = await this.prisma.product.findMany({
-      where: { id: { in: productIds }, userId, deletedAt: null },
+      where: { id: { in: productIds }, userId, boutiqueId, deletedAt: null },
       select: { id: true },
     })
 
@@ -264,9 +264,9 @@ export class OrderService {
 
     // 6. Execute in transaction
     const order = await this.prisma.$transaction(async tx => {
-      // Find or create customer by normalized phone
+      // Find or create customer by normalized phone within this boutique
       let customer = await tx.customer.findFirst({
-        where: { userId, phone: normalizedPhone, deletedAt: null },
+        where: { userId, boutiqueId, phone: normalizedPhone, deletedAt: null },
       })
 
       if (customer) {
@@ -284,6 +284,7 @@ export class OrderService {
         customer = await tx.customer.create({
           data: {
             userId,
+            boutiqueId,
             name: input.customer.name,
             phone: normalizedPhone,
             address: input.customer.address ?? null,
@@ -305,6 +306,7 @@ export class OrderService {
       const newOrder = await tx.order.create({
         data: {
           userId,
+          boutiqueId,
           customerId: customer.id,
           orderNumber,
           status: 'PENDING',
@@ -364,14 +366,14 @@ export class OrderService {
     })
 
     // Return full formatted order
-    return this.getById(order, userId)
+    return this.getById(order, userId, boutiqueId)
   }
 
   // ─── Update status ─────────────────────────────────────────────────────────
 
-  async updateStatus(orderId: string, userId: string, newStatus: OrderStatus) {
+  async updateStatus(orderId: string, userId: string, boutiqueId: string, newStatus: OrderStatus) {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, deletedAt: null },
+      where: { id: orderId, boutiqueId, deletedAt: null },
       include: {
         items: {
           select: { id: true, variantId: true, quantity: true, returnedQuantity: true },
@@ -386,7 +388,7 @@ export class OrderService {
 
     // Idempotent — same status returns current order
     if (currentStatus === newStatus) {
-      return this.getById(orderId, userId)
+      return this.getById(orderId, userId, boutiqueId)
     }
 
     // Validate transition
@@ -416,6 +418,7 @@ export class OrderService {
           SET status = ${newStatus}, updated_at = NOW()
           WHERE id = ${orderId}::uuid
             AND user_id = ${userId}::uuid
+            AND boutique_id = ${boutiqueId}::uuid
             AND status = ${currentStatus}
           RETURNING id
         `
@@ -433,6 +436,7 @@ export class OrderService {
         SET status = ${newStatus}, updated_at = NOW()
         WHERE id = ${orderId}::uuid
           AND user_id = ${userId}::uuid
+          AND boutique_id = ${boutiqueId}::uuid
           AND status = ${currentStatus}
         RETURNING id
       `
@@ -444,6 +448,6 @@ export class OrderService {
       }
     }
 
-    return this.getById(orderId, userId)
+    return this.getById(orderId, userId, boutiqueId)
   }
 }

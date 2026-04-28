@@ -1,3 +1,5 @@
+import * as Sentry from '@sentry/node';
+
 const BREVO_API_KEY = process.env.BREVO_API_KEY;
 const BREVO_SENDER_EMAIL = process.env.BREVO_SENDER_EMAIL;
 
@@ -30,5 +32,6 @@ export async function sendEmail(
     }
   } catch (error) {
     console.error('Failed to send email:', error);
+    Sentry.captureException(error, { tags: { subsystem: 'brevo' } });
   }
 }

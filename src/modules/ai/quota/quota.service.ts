@@ -12,6 +12,7 @@
 //   - Both log to console; Sentry wiring arrives in Step 3.4 middleware
 
 import type Redis from 'ioredis'
+import * as Sentry from '@sentry/node'
 import type { SubscriptionTier } from '../ai.types'
 
 // ─── Types ─────────────────────────────────────────────────────────────────
@@ -36,9 +37,9 @@ export interface QuotaCheckResult {
  * Changing these requires a deploy (intentional — quota changes are pricing changes).
  */
 const TIER_MONTHLY_QUOTAS: Record<SubscriptionTier, Record<QuotaFeature, number>> = {
-  TRIAL: { analyze: 15, enhance: 10, captions: 15 },
-  FREE:  { analyze: 2,  enhance: 0,  captions: 3  },
-  PRO:   { analyze: 1000, enhance: 600, captions: 1000 },
+  TRIAL:    { analyze: 15, enhance: 10, captions: 15 },
+  STANDARD: { analyze: 2,  enhance: 0,  captions: 3  },
+  PREMIUM:  { analyze: 1000, enhance: 600, captions: 1000 },
 }
 
 // ─── Constants ─────────────────────────────────────────────────────────────
@@ -84,6 +85,7 @@ export class QuotaService {
       if (Number.isNaN(used)) used = 0
     } catch (err) {
       console.error('[QuotaService] Redis GET failed — failing open:', err)
+      Sentry.captureException(err, { tags: { subsystem: 'ai-quota' } })
       return { allowed: true, used: 0, limit, remaining: limit, resetAt }
     }
 
@@ -114,6 +116,7 @@ export class QuotaService {
       await pipeline.exec()
     } catch (err) {
       console.error('[QuotaService] Redis INCR failed — continuing:', err)
+      Sentry.captureException(err, { tags: { subsystem: 'ai-quota' } })
     }
   }
 
@@ -127,6 +130,39 @@ export class QuotaService {
     feature: QuotaFeature,
   ): Promise<QuotaCheckResult> {
     return this.check(userId, tier, feature)
+  }
+
+  /**
+   * Aggregate status for all three features at once.
+   * Called by GET /ai/quota-status on every AI Studio hub open.
+   *
+   * Returns tier, per-feature counters (used/limit/remaining), and the
+   * reset boundary. Resilient to Redis failures via the same fail-open
+   * semantics as check() — the user sees fresh limits, not an error.
+   */
+  async getStatusForUser(
+    userId: string,
+    tier: SubscriptionTier,
+  ): Promise<{
+    tier: SubscriptionTier
+    features: Record<QuotaFeature, { used: number; limit: number; remaining: number }>
+    resetsAt: string
+  }> {
+    const features: QuotaFeature[] = ['analyze', 'enhance', 'captions']
+    const [analyze, enhance, captions] = await Promise.all(
+      features.map((f) => this.read(userId, tier, f)),
+    )
+
+    return {
+      tier,
+      features: {
+        analyze: { used: analyze.used, limit: analyze.limit, remaining: analyze.remaining },
+        enhance: { used: enhance.used, limit: enhance.limit, remaining: enhance.remaining },
+        captions: { used: captions.used, limit: captions.limit, remaining: captions.remaining },
+      },
+      // All three share the same reset boundary — pick any.
+      resetsAt: analyze.resetAt,
+    }
   }
 
   // ─── Helpers ─────────────────────────────────────────────────────────────

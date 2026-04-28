@@ -11,6 +11,7 @@ import {
   refreshSchema,
 } from './auth.schema';
 import { UnauthorizedError, TooManyRequestsError } from '../../utils/errors';
+import { env } from '../../config/env';
 
 async function rateLimit(
   redis: any,
@@ -141,15 +142,18 @@ export default async function authRoutes(fastify: FastifyInstance) {
     }
   );
 
-  fastify.post(
-    '/verify-phone',
-    { schema: { body: verifyPhoneSchema } },
-    async (request: FastifyRequest, reply: FastifyReply) => {
-      const { userId, otp } = request.body as any;
-      await authService.verifyPhone(userId, otp);
-      reply.send({ message: 'Phone verified' });
-    }
-  );
+  // Phone OTP cut from v1; route only registered when feature flag is on.
+  if (env.PHONE_OTP_ENABLED) {
+    fastify.post(
+      '/verify-phone',
+      { schema: { body: verifyPhoneSchema } },
+      async (request: FastifyRequest, reply: FastifyReply) => {
+        const { userId, otp } = request.body as any;
+        await authService.verifyPhone(userId, otp);
+        reply.send({ message: 'Phone verified' });
+      }
+    );
+  }
 
   fastify.post(
     '/forgot-password',

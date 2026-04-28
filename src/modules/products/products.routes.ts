@@ -1,6 +1,7 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import { authenticate } from '../../middleware/authenticate'
 import { requireActiveSubscription } from '../../middleware/subscription-gate'
+import { userRateLimit } from '../../plugins/rate-limit-helpers'
 import { ProductService } from './products.service'
 import { VariantService } from './variants.service'
 import {
@@ -20,6 +21,8 @@ export default async function productRoutes(fastify: FastifyInstance) {
   const productService = new ProductService(fastify.prisma)
   const variantService = new VariantService(fastify.prisma)
 
+  const rl = userRateLimit({ max: 60, nameSpace: 'rl:products:' })
+
   // All product routes require authentication
   fastify.addHook('preHandler', authenticate)
 
@@ -27,22 +30,25 @@ export default async function productRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/',
+    { config: { rateLimit: rl } },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const query = listProductsQuerySchema.parse(request.query)
-      const result = await productService.list(request.userId, query)
+      const result = await productService.list(request.userId, request.boutiqueId, query)
       reply.send(result)
     }
   )
 
   fastify.get(
     '/:id',
+    { config: { rateLimit: rl } },
     async (
       request: FastifyRequest<{ Params: { id: string } }>,
       reply: FastifyReply
     ) => {
       const result = await productService.getById(
         request.params.id,
-        request.userId
+        request.userId,
+        request.boutiqueId
       )
       reply.send(result)
     }
@@ -53,12 +59,14 @@ export default async function productRoutes(fastify: FastifyInstance) {
     {
       schema: { body: createProductSchema },
       preHandler: requireActiveSubscription,
+      config: { rateLimit: rl },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const { name, description, category, baseCostPrice, baseSellPrice, initialStock } =
         request.body as any
       const result = await productService.create(
         request.userId,
+        request.boutiqueId,
         request.userTier as SubscriptionTier,
         { name, description, category, baseCostPrice, baseSellPrice, initialStock }
       )
@@ -71,6 +79,7 @@ export default async function productRoutes(fastify: FastifyInstance) {
     {
       schema: { body: updateProductSchema },
       preHandler: requireActiveSubscription,
+      config: { rateLimit: rl },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const body = request.body as any
@@ -78,6 +87,7 @@ export default async function productRoutes(fastify: FastifyInstance) {
       const result = await productService.update(
         id,
         request.userId,
+        request.boutiqueId,
         body
       )
       reply.send(result)
@@ -86,12 +96,16 @@ export default async function productRoutes(fastify: FastifyInstance) {
 
   fastify.delete(
     '/:id',
-    { preHandler: requireActiveSubscription },
+    {
+      preHandler: requireActiveSubscription,
+      config: { rateLimit: rl },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const { id } = request.params as { id: string }
       const result = await productService.delete(
         id,
-        request.userId
+        request.userId,
+        request.boutiqueId
       )
       reply.send(result)
     }
@@ -104,6 +118,7 @@ export default async function productRoutes(fastify: FastifyInstance) {
     {
       schema: { body: quickStockUpdateSchema },
       preHandler: requireActiveSubscription,
+      config: { rateLimit: rl },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const { quantity, variantUpdatedAt } = request.body as any
@@ -111,6 +126,7 @@ export default async function productRoutes(fastify: FastifyInstance) {
       const result = await productService.quickStockUpdate(
         id,
         request.userId,
+        request.boutiqueId,
         { quantity, variantUpdatedAt }
       )
       reply.send(result)
@@ -124,6 +140,7 @@ export default async function productRoutes(fastify: FastifyInstance) {
     {
       schema: { body: attachImageSchema },
       preHandler: requireActiveSubscription,
+      config: { rateLimit: rl },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const { cloudinaryPublicId, url, isPrimary, altText } = request.body as any
@@ -131,6 +148,7 @@ export default async function productRoutes(fastify: FastifyInstance) {
       const result = await productService.attachImage(
         id,
         request.userId,
+        request.boutiqueId,
         { cloudinaryPublicId, url, isPrimary, altText }
       )
       reply.status(201).send(result)
@@ -139,13 +157,17 @@ export default async function productRoutes(fastify: FastifyInstance) {
 
   fastify.delete(
     '/:id/images/:imageId',
-    { preHandler: requireActiveSubscription },
+    {
+      preHandler: requireActiveSubscription,
+      config: { rateLimit: rl },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const { id, imageId } = request.params as { id: string; imageId: string }
       const result = await productService.removeImage(
         id,
         imageId,
-        request.userId
+        request.userId,
+        request.boutiqueId
       )
       reply.send(result)
     }
@@ -155,13 +177,15 @@ export default async function productRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/:productId/variants',
+    { config: { rateLimit: rl } },
     async (
       request: FastifyRequest<{ Params: { productId: string } }>,
       reply: FastifyReply
     ) => {
       const result = await variantService.list(
         request.params.productId,
-        request.userId
+        request.userId,
+        request.boutiqueId
       )
       reply.send(result)
     }
@@ -172,6 +196,7 @@ export default async function productRoutes(fastify: FastifyInstance) {
     {
       schema: { body: createVariantSchema },
       preHandler: requireActiveSubscription,
+      config: { rateLimit: rl },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const body = request.body as any
@@ -179,6 +204,7 @@ export default async function productRoutes(fastify: FastifyInstance) {
       const result = await variantService.create(
         productId,
         request.userId,
+        request.boutiqueId,
         body
       )
       reply.status(201).send(result)
@@ -190,6 +216,7 @@ export default async function productRoutes(fastify: FastifyInstance) {
     {
       schema: { body: updateVariantSchema },
       preHandler: requireActiveSubscription,
+      config: { rateLimit: rl },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const body = request.body as any
@@ -198,6 +225,7 @@ export default async function productRoutes(fastify: FastifyInstance) {
         params.productId,
         params.variantId,
         request.userId,
+        request.boutiqueId,
         body
       )
       reply.send(result)
@@ -206,13 +234,17 @@ export default async function productRoutes(fastify: FastifyInstance) {
 
   fastify.delete(
     '/:productId/variants/:variantId',
-    { preHandler: requireActiveSubscription },
+    {
+      preHandler: requireActiveSubscription,
+      config: { rateLimit: rl },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const { productId, variantId } = request.params as { productId: string; variantId: string }
       const result = await variantService.delete(
         productId,
         variantId,
-        request.userId
+        request.userId,
+        request.boutiqueId
       )
       reply.send(result)
     }

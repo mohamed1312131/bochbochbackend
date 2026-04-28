@@ -58,3 +58,30 @@ export interface SessionResponse {
   completedAt: string | null
   abandonedAt: string | null
 }
+
+/**
+ * One photo row in the SessionStateResponse payload.
+ * Intentionally a strict subset of AiSessionPhoto — no internal fields
+ * like contentHash or rejectedReason leak through here.
+ */
+export interface SessionStatePhoto {
+  id: string
+  cloudinaryUrl: string
+  status: 'UPLOADED' | 'ANALYZED' | 'ENHANCED' | 'DROPPED'
+  displayOrder: number
+  uploadedAt: string
+}
+
+/**
+ * Full hydration payload for GET /api/v1/ai/sessions/:id/state.
+ * Lets Flutter rebuild the AI Studio UI in one round trip on app wake.
+ * latestAnalysis uses the exact shape of the analyze cache-hit response
+ * so the client doesn't branch on where the data came from.
+ */
+export interface SessionStateResponse {
+  session: SessionResponse
+  photos: SessionStatePhoto[]
+  latestAnalysis:
+    | import('./analyze/analyze.schema').AnalyzeRouteResponse
+    | null
+}

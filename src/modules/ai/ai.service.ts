@@ -1,13 +1,13 @@
 // AI module — service layer
 // Reference: AI_MODULE.md §6 (sessions), AI_CAPTION_IMAGE_FLOW.md §11
 
-import { Prisma, type PrismaClient } from '@prisma/client'
+import { Prisma } from '@prisma/client'
+import type { ExtendedPrismaClient } from '../../plugins/prisma'
 import type Redis from 'ioredis'
 import {
   BadRequestError,
   NotFoundError,
 } from '../../utils/errors'
-import { assertOwnership } from '../../utils/assert-ownership'
 import type { CreateSessionInput, SessionResponse } from './ai.schema'
 import type { AiPlatform, AiSessionStatus } from './ai.types'
 
@@ -22,7 +22,7 @@ export const SESSION_IDLE_TIMEOUT_MS = 60 * 60 * 1000 // 1 hour
 
 export class AiService {
   constructor(
-    private readonly prisma: PrismaClient,
+    private readonly prisma: ExtendedPrismaClient,
     private readonly redis: Redis,
   ) {}
 
@@ -71,23 +71,23 @@ export class AiService {
    */
   async createSession(
     userId: string,
+    boutiqueId: string,
     input: CreateSessionInput,
   ): Promise<SessionResponse> {
-    // If user supplied a productId, verify they own it.
+    // If user supplied a productId, verify it belongs to this user + boutique.
     if (input.productId) {
       const product = await this.prisma.product.findFirst({
-        where: { id: input.productId, deletedAt: null },
-        select: { userId: true },
+        where: { id: input.productId, userId, boutiqueId, deletedAt: null },
+        select: { id: true },
       })
       if (!product) {
         throw new BadRequestError('Product not found')
       }
-      assertOwnership(product.userId, userId)
     }
 
     // Check for existing ACTIVE session — idempotent behavior.
     const existing = await this.prisma.aiSession.findFirst({
-      where: { userId, status: 'ACTIVE' },
+      where: { userId, boutiqueId, status: 'ACTIVE' },
       orderBy: { lastActivityAt: 'desc' },
     })
 
@@ -104,6 +104,7 @@ export class AiService {
     const session = await this.prisma.aiSession.create({
       data: {
         userId,
+        boutiqueId,
         productId: input.productId ?? null,
         platform: input.platform ?? null,
         status: 'ACTIVE',
@@ -117,16 +118,14 @@ export class AiService {
   /**
    * Get a single session by ID, with ownership check.
    */
-  async getSession(sessionId: string, userId: string): Promise<SessionResponse> {
-    const session = await this.prisma.aiSession.findUnique({
-      where: { id: sessionId },
+  async getSession(sessionId: string, userId: string, boutiqueId: string): Promise<SessionResponse> {
+    const session = await this.prisma.aiSession.findFirst({
+      where: { id: sessionId, userId, boutiqueId },
     })
 
     if (!session) {
       throw new NotFoundError('Session not found')
     }
-
-    assertOwnership(session.userId, userId)
 
     return this.formatSession(session)
   }
@@ -135,9 +134,9 @@ export class AiService {
    * List the user's ACTIVE session(s). In practice at most one per Q3 decision,
    * but we keep this as a list endpoint in case we later expand to multiple.
    */
-  async listActiveSessions(userId: string): Promise<SessionResponse[]> {
+  async listActiveSessions(userId: string, boutiqueId: string): Promise<SessionResponse[]> {
     const sessions = await this.prisma.aiSession.findMany({
-      where: { userId, status: 'ACTIVE' },
+      where: { userId, boutiqueId, status: 'ACTIVE' },
       orderBy: { lastActivityAt: 'desc' },
     })
 
@@ -152,16 +151,15 @@ export class AiService {
   async abandonSession(
     sessionId: string,
     userId: string,
+    boutiqueId: string,
   ): Promise<SessionResponse> {
-    const session = await this.prisma.aiSession.findUnique({
-      where: { id: sessionId },
+    const session = await this.prisma.aiSession.findFirst({
+      where: { id: sessionId, userId, boutiqueId },
     })
 
     if (!session) {
       throw new NotFoundError('Session not found')
     }
-
-    assertOwnership(session.userId, userId)
 
     if (session.status === 'ABANDONED') {
       return this.formatSession(session)

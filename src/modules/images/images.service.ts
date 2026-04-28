@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client'
+import type { ExtendedPrismaClient } from '../../plugins/prisma'
 import { cloudinary } from '../../lib/cloudinary'
 import { BadRequestError } from '../../utils/errors'
 import {
@@ -9,10 +9,11 @@ import {
 } from './images.types'
 
 export class ImageService {
-  constructor(private prisma: PrismaClient) {}
+  constructor(private prisma: ExtendedPrismaClient) {}
 
   async upload(
     userId: string,
+    boutiqueId: string,
     fileBuffer: Buffer,
     mimeType: string,
     fileSize: number
@@ -92,6 +93,7 @@ export class ImageService {
     await this.prisma.processedImage.create({
       data: {
         user: { connect: { id: userId } },
+        boutique: { connect: { id: boutiqueId } },
         originalPublicId: publicId,
         operation: 'UPLOAD',
         status: 'READY',

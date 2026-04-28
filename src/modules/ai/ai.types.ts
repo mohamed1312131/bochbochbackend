@@ -6,7 +6,7 @@
  * Subscription tiers that can use AI features.
  * Mirrors products.types.ts pattern.
  */
-export type SubscriptionTier = 'TRIAL' | 'FREE' | 'PRO'
+export type SubscriptionTier = 'TRIAL' | 'STANDARD' | 'PREMIUM'
 
 /**
  * AI session status. Mirrors the DB CHECK constraint on ai_sessions.status.

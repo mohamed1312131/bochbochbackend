@@ -58,7 +58,7 @@ export default async function aiRoutes(fastify: FastifyInstance) {
     { schema: { body: createSessionSchema } },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const input = request.body as unknown as import('./ai.schema').CreateSessionInput
-      const result = await aiService.createSession(request.userId, input)
+      const result = await aiService.createSession(request.userId, request.boutiqueId, input)
       // 200 instead of 201 because we may be returning an existing session
       reply.status(200).send(result)
     },
@@ -67,7 +67,7 @@ export default async function aiRoutes(fastify: FastifyInstance) {
   fastify.get(
     '/sessions',
     async (request: FastifyRequest, reply: FastifyReply) => {
-      const result = await aiService.listActiveSessions(request.userId)
+      const result = await aiService.listActiveSessions(request.userId, request.boutiqueId)
       reply.send(result)
     },
   )
@@ -79,8 +79,92 @@ export default async function aiRoutes(fastify: FastifyInstance) {
       request: FastifyRequest<{ Params: { id: string } }>,
       reply: FastifyReply,
     ) => {
-      const result = await aiService.getSession(request.params.id, request.userId)
+      const result = await aiService.getSession(request.params.id, request.userId, request.boutiqueId)
       reply.send(result)
+    },
+  )
+
+  // ─── Session hydration (for app resume / re-entry) ──────────────────────
+  // Returns session metadata + all photos + latest analyze result in one
+  // round trip. latestAnalysis matches the analyze cache-hit response shape
+  // so Flutter can reuse the same renderer regardless of origin.
+
+  fastify.get(
+    '/sessions/:id/state',
+    { schema: { params: sessionIdParamSchema } },
+    async (
+      request: FastifyRequest<{ Params: { id: string } }>,
+      reply: FastifyReply,
+    ) => {
+      const { id: sessionId } = request.params
+
+      // Ownership + existence check via the session service.
+      // Throws NotFoundError (404) for both missing and non-owned — matches
+      // existing pattern on GET /sessions/:id.
+      const session = await aiService.getSession(sessionId, request.userId, request.boutiqueId)
+
+      const [photoRows, latestAnalysis] = await Promise.all([
+        fastify.prisma.aiSessionPhoto.findMany({
+          where: { sessionId },
+          orderBy: { displayOrder: 'asc' },
+          select: {
+            id: true,
+            cloudinaryUrl: true,
+            status: true,
+            displayOrder: true,
+            uploadedAt: true,
+          },
+        }),
+        analyzeService.findLatestAnalysisForSession(sessionId),
+      ])
+
+      reply.send({
+        session,
+        photos: photoRows.map((p) => ({
+          id: p.id,
+          cloudinaryUrl: p.cloudinaryUrl,
+          status: p.status,
+          displayOrder: p.displayOrder,
+          uploadedAt: p.uploadedAt.toISOString(),
+        })),
+        latestAnalysis,
+      })
+    },
+  )
+
+  // ─── Quota status ────────────────────────────────────────────────────────
+  // Read-only snapshot for the AI Studio hub. Intentionally NOT gated by
+  // requireActiveSubscription — SOFT_LOCKED users must still see why they're
+  // locked. Not rate-limited at the route level: global plugin (100/min/IP)
+  // already covers it and this endpoint is called once per hub open.
+
+  fastify.get(
+    '/quota-status',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      // Read tier from DB rather than JWT — tier can change mid-session
+      // (upgrade/downgrade) and hub should reflect reality.
+      // TODO: re-audit when AI module is enabled (v2). Should be findFirst
+      // with soft-delete filter; current findUnique bypasses the soft-delete
+      // extension because findUnique only accepts unique fields.
+      const user = await fastify.prisma.user.findUnique({
+        where: { id: request.userId },
+        select: { subscriptionTier: true },
+      })
+
+      if (!user) {
+        reply.status(404).send({
+          statusCode: 404,
+          code: 'USER_NOT_FOUND',
+          message: 'User not found',
+        })
+        return
+      }
+
+      const status = await fastify.quotaService.getStatusForUser(
+        request.userId,
+        user.subscriptionTier as SubscriptionTier,
+      )
+      reply.send(status)
     },
   )
 
@@ -91,7 +175,7 @@ export default async function aiRoutes(fastify: FastifyInstance) {
       request: FastifyRequest<{ Params: { id: string } }>,
       reply: FastifyReply,
     ) => {
-      const result = await aiService.abandonSession(request.params.id, request.userId)
+      const result = await aiService.abandonSession(request.params.id, request.userId, request.boutiqueId)
       reply.send(result)
     },
   )
@@ -179,6 +263,7 @@ export default async function aiRoutes(fastify: FastifyInstance) {
       const photo = await aiPhotoService.upload(
         request.params.sessionId,
         request.userId,
+        request.boutiqueId,
         { fileBuffer, mimeType, sizeBytes },
       )
 
@@ -200,12 +285,18 @@ export default async function aiRoutes(fastify: FastifyInstance) {
     },
     async (request, reply) => {
       const { sessionId } = request.params as { sessionId: string }
-      const result = await analyzeService.analyze(
+      const { response, cached } = await analyzeService.analyze(
         sessionId,
         request.userId,
+        request.boutiqueId,
         request.userTier as SubscriptionTier,
       )
-      reply.status(201).send(result)
+      if (cached) {
+        reply.header('X-Analyze-Cached', 'true')
+        reply.status(200).send(response)
+      } else {
+        reply.status(201).send(response)
+      }
     },
   )
 
@@ -229,6 +320,7 @@ export default async function aiRoutes(fastify: FastifyInstance) {
       const result = await captionsService.generate(
         sessionId,
         request.userId,
+        request.boutiqueId,
         body,
       )
 

@@ -1,22 +1,23 @@
-import { PrismaClient } from '@prisma/client'
+import type { ExtendedPrismaClient } from '../../../plugins/prisma'
 import { assertOwnership } from '../../../utils/assert-ownership'
 import { BadRequestError, NotFoundError } from '../../../utils/errors'
 import type { CreateCampaignInput, UpdateCampaignInput } from './campaigns.schema'
 
 export class CampaignService {
-  constructor(private prisma: PrismaClient) {}
+  constructor(private prisma: ExtendedPrismaClient) {}
 
-  async list(userId: string) {
+  async list(userId: string, boutiqueId: string) {
     return this.prisma.adCampaign.findMany({
-      where: { userId },
+      where: { userId, boutiqueId },
       orderBy: { createdAt: 'desc' },
     })
   }
 
-  async create(userId: string, input: CreateCampaignInput) {
+  async create(userId: string, boutiqueId: string, input: CreateCampaignInput) {
     return this.prisma.adCampaign.create({
       data: {
         userId,
+        boutiqueId,
         name: input.name,
         platform: input.platform,
         totalSpend: input.totalSpend,
@@ -26,9 +27,9 @@ export class CampaignService {
     })
   }
 
-  async update(campaignId: string, userId: string, input: UpdateCampaignInput) {
+  async update(campaignId: string, userId: string, boutiqueId: string, input: UpdateCampaignInput) {
     const campaign = await this.prisma.adCampaign.findFirst({
-      where: { id: campaignId },
+      where: { id: campaignId, boutiqueId },
     })
 
     if (!campaign) throw new NotFoundError('Campaign not found.')
@@ -46,9 +47,9 @@ export class CampaignService {
     })
   }
 
-  async delete(campaignId: string, userId: string) {
+  async delete(campaignId: string, userId: string, boutiqueId: string) {
     const campaign = await this.prisma.adCampaign.findFirst({
-      where: { id: campaignId },
+      where: { id: campaignId, boutiqueId },
     })
 
     if (!campaign) throw new NotFoundError('Campaign not found.')

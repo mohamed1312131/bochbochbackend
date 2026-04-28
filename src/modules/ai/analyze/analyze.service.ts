@@ -2,7 +2,7 @@
 // provider call, quota increment, cost record, DB writes.
 // Reference: Step 5 design doc.
 
-import { type PrismaClient } from '@prisma/client'
+import type { ExtendedPrismaClient } from '../../../plugins/prisma'
 import type { CircuitBreaker } from '../breaker/circuit-breaker.service'
 import type { QuotaService } from '../quota/quota.service'
 import type { CostTracker } from '../cost/cost-tracker.service'
@@ -12,7 +12,6 @@ import {
   BadRequestError,
   NotFoundError,
 } from '../../../utils/errors'
-import { assertOwnership } from '../../../utils/assert-ownership'
 import type { SubscriptionTier } from '../ai.types'
 import {
   analyzeResultSchema,
@@ -27,7 +26,7 @@ const CIRCUIT_PROVIDER_NAME = 'gemini'
 
 export class AnalyzeService {
   constructor(
-    private readonly prisma: PrismaClient,
+    private readonly prisma: ExtendedPrismaClient,
     private readonly textProvider: TextProvider,
     private readonly circuitBreaker: CircuitBreaker,
     private readonly quotaService: QuotaService,
@@ -50,11 +49,12 @@ export class AnalyzeService {
   async analyze(
     sessionId: string,
     userId: string,
+    boutiqueId: string,
     _tier: SubscriptionTier,
-  ): Promise<AnalyzeRouteResponse> {
+  ): Promise<{ response: AnalyzeRouteResponse; cached: boolean }> {
     // ─── 1. Session + photo validation ─────────────────────────────────────
-    const session = await this.prisma.aiSession.findUnique({
-      where: { id: sessionId },
+    const session = await this.prisma.aiSession.findFirst({
+      where: { id: sessionId, userId, boutiqueId },
       include: {
         photos: {
           where: { status: 'UPLOADED' },
@@ -66,7 +66,6 @@ export class AnalyzeService {
     if (!session) {
       throw new NotFoundError('Session not found')
     }
-    assertOwnership(session.userId, userId, 'Session')
 
     if (session.status !== 'ACTIVE') {
       throw new BadRequestError(
@@ -74,7 +73,17 @@ export class AnalyzeService {
       )
     }
 
+    // ─── 1a. Idempotent cache hit ──────────────────────────────────────────
+    // If there are no UPLOADED photos left but a prior ANALYZE generation
+    // exists on this session, return that previous result unchanged.
+    // Preserves quota and cost when the seller re-enters the hub without
+    // uploading new photos. A fresh UPLOADED photo falls through to the
+    // normal path below.
     if (session.photos.length === 0) {
+      const cached = await this.findLatestAnalysisForSession(sessionId)
+      if (cached) {
+        return { response: cached, cached: true }
+      }
       throw new BadRequestError(
         'Session has no uploaded photos to analyze. Upload at least one photo first.',
       )
@@ -141,6 +150,7 @@ export class AnalyzeService {
           provider: providerResponse.metadata.providerName,
           sessionId,
           userId,
+          boutiqueId,
           promptVersion: ANALYZE_PROMPT_VERSION,
           promptSnapshot,
           rawResponse: providerResponse.text,
@@ -183,14 +193,63 @@ export class AnalyzeService {
 
     // ─── 8. Response ───────────────────────────────────────────────────────
     return {
-      generationId: generation.id,
+      response: {
+        generationId: generation.id,
+        sessionId,
+        analysis,
+        photosAnalyzed: session.photos.length,
+        confidence: analysis.confidence,
+        tokensUsed: providerResponse.metadata.tokensUsed,
+        costMillicents: providerResponse.metadata.costMillicents,
+        generatedAt: generation.createdAt.toISOString(),
+      },
+      cached: false,
+    }
+  }
+
+  /**
+   * Reconstruct the most recent ANALYZE result for a session from DB.
+   * Returns null when no prior analyze exists or its stored payload is
+   * unparseable (in which case the caller should surface BadRequest rather
+   * than mask a broken row).
+   *
+   * photosAnalyzed is sourced from the count of photos linked to THIS
+   * generation (analyzeGenerationId match) — not the session's current
+   * photo count — so the number stays stable even if later uploads happen.
+   *
+   * Public so GET /sessions/:id/state can reuse it for rehydration.
+   */
+  async findLatestAnalysisForSession(
+    sessionId: string,
+  ): Promise<AnalyzeRouteResponse | null> {
+    const gen = await this.prisma.aiGeneration.findFirst({
+      where: { sessionId, type: 'ANALYZE' },
+      orderBy: { createdAt: 'desc' },
+    })
+    if (!gen) return null
+
+    let analysis: AnalyzeResult
+    try {
+      analysis = analyzeResultSchema.parse(JSON.parse(gen.rawResponse))
+    } catch {
+      // Stored payload doesn't match current schema — treat as no cache so
+      // the caller falls through to the fresh-upload required path.
+      return null
+    }
+
+    const photosAnalyzed = await this.prisma.aiSessionPhoto.count({
+      where: { sessionId, analyzeGenerationId: gen.id },
+    })
+
+    return {
+      generationId: gen.id,
       sessionId,
       analysis,
-      photosAnalyzed: session.photos.length,
+      photosAnalyzed,
       confidence: analysis.confidence,
-      tokensUsed: providerResponse.metadata.tokensUsed,
-      costMillicents: providerResponse.metadata.costMillicents,
-      generatedAt: generation.createdAt.toISOString(),
+      tokensUsed: gen.tokensUsed,
+      costMillicents: gen.costMillicents,
+      generatedAt: gen.createdAt.toISOString(),
     }
   }
 

@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client'
+import type { ExtendedPrismaClient } from '../../../plugins/prisma'
 
 /**
  * REQUIRED: PostgreSQL sequence must exist before using this service.
@@ -30,7 +30,7 @@ function padSequence(seq: number): string {
 }
 
 export async function generateSku(
-  prisma: PrismaClient,
+  prisma: ExtendedPrismaClient,
   category: string | null | undefined,
   attributeValues: string[] = []
 ): Promise<string> {
