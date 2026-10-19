@@ -1,6 +1,7 @@
 import fp from 'fastify-plugin'
 import { FastifyInstance } from 'fastify'
 import { PrismaClient } from '@prisma/client'
+import { tenantGuardExtension } from '../lib/prisma-tenant-guard'
 
 const SOFT_DELETE_MODELS = [
   'User',
@@ -67,12 +68,26 @@ const prisma = basePrisma.$extends({
       // unique lookup must use findFirst with the unique field in `where`.
     },
   },
-})
+}).$extends(tenantGuardExtension)
 
 export type ExtendedPrismaClient = typeof prisma
 
-// Raw client for admin/restore flows that need to see soft-deleted rows.
-// Use sparingly. Only in admin code paths.
+/**
+ * UNSAFE Prisma client without the tenant-guard or soft-delete extensions.
+ *
+ * Use ONLY for:
+ *   - Admin dashboard queries that intentionally span boutiques
+ *   - Cron jobs operating cross-boutique
+ *   - Database migrations / backfills
+ *   - Restore flows that need to see soft-deleted rows
+ *
+ * NEVER use this for routes or services that handle authenticated user
+ * requests. Use `prisma` instead — the guard prevents accidental
+ * cross-boutique data exposure.
+ */
+export const prismaUnsafe = basePrisma
+
+// Back-compat alias for existing soft-delete-bypass call sites.
 export const prismaRaw = basePrisma
 
 async function prismaPlugin(fastify: FastifyInstance) {

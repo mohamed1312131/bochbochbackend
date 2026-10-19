@@ -36,11 +36,11 @@ ALTER TABLE "weekly_summaries" DROP CONSTRAINT "weekly_summaries_boutique_id_fke
 
 -- ─── 3. Drop old user-scoped unique indexes ─────────────────────────
 
-DROP INDEX "attribute_definitions_user_id_category_name_key";
-DROP INDEX "notification_cooldowns_user_id_notification_type_entity_id_key";
-DROP INDEX "idx_orders_number";
-DROP INDEX "product_variants_sku_key";
-DROP INDEX "weekly_summaries_user_id_week_start_key";
+DROP INDEX IF EXISTS "attribute_definitions_user_id_category_name_key";
+DROP INDEX IF EXISTS "notification_cooldowns_user_id_notification_type_entity_id_key";
+DROP INDEX IF EXISTS "idx_orders_number";
+DROP INDEX IF EXISTS "product_variants_sku_key";
+DROP INDEX IF EXISTS "weekly_summaries_user_id_week_start_key";
 
 -- ─── 4. SET NOT NULL on the 13 boutique_id columns ─────────────────
 

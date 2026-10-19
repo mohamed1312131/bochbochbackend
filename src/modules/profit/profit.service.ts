@@ -4,7 +4,9 @@ import {
   startOfDayTunisia,
   endOfDayTunisia,
   startOfWeekTunisia,
+  endOfWeekTunisia,
   startOfMonthTunisia,
+  endOfMonthTunisia,
 } from '../../utils/datetime'
 import type { ResolvedPeriod, ProfitSummaryData, TrendGranularity } from './profit.types'
 import type { ProfitQuery } from './profit.schema'
@@ -57,6 +59,52 @@ export class ProfitService {
     }
 
     return { from, to, label: 'Custom Range' }
+  }
+
+  /**
+   * Compute the comparison period for a "% vs previous" delta.
+   *
+   * For named periods we want a SEMANTICALLY-MATCHED previous period
+   * (vs avril, vs la semaine dernière, vs hier), NOT a sliding window
+   * of the same elapsed-so-far duration. The old behaviour compared
+   * "month-to-date" against "the same number of days before this
+   * month started" — misleading and labeled "vs avril".
+   *
+   * For custom ranges we keep the sliding-window behaviour: same
+   * duration immediately before `period.from`.
+   */
+  private resolvePreviousPeriod(
+    query: ProfitQuery,
+    period: ResolvedPeriod,
+  ): { from: Date; to: Date } {
+    const now = new Date()
+    if (query.period === 'today' || (!query.period && !query.from && !query.to)) {
+      // yesterday, full Tunisia day
+      const yesterday = new Date(now.getTime() - 86400 * 1000)
+      return { from: startOfDayTunisia(yesterday), to: endOfDayTunisia(yesterday) }
+    }
+    if (query.period === 'week') {
+      // last full Tunisia week
+      const lastWeekRef = new Date(now.getTime() - 7 * 86400 * 1000)
+      return {
+        from: startOfWeekTunisia(lastWeekRef),
+        to: endOfWeekTunisia(lastWeekRef),
+      }
+    }
+    if (query.period === 'month') {
+      // last full Tunisia month
+      const lastMonthRef = new Date(now)
+      lastMonthRef.setMonth(lastMonthRef.getMonth() - 1)
+      return {
+        from: startOfMonthTunisia(lastMonthRef),
+        to: endOfMonthTunisia(lastMonthRef),
+      }
+    }
+    // Custom range — keep the sliding-window contract.
+    const durationMs = period.to.getTime() - period.from.getTime()
+    const prevTo = new Date(period.from.getTime() - 1)
+    const prevFrom = new Date(prevTo.getTime() - durationMs)
+    return { from: prevFrom, to: prevTo }
   }
 
   // ─── Granularity ──────────────────────────────────────────────────────────
@@ -127,10 +175,13 @@ export class ProfitService {
   async getSummary(userId: string, boutiqueId: string, query: ProfitQuery) {
     const period = this.resolvePeriod(query)
 
-    // Compute previous period (same duration, immediately before)
-    const periodDurationMs = period.to.getTime() - period.from.getTime()
-    const prevPeriodTo = new Date(period.from.getTime() - 1)
-    const prevPeriodFrom = new Date(prevPeriodTo.getTime() - periodDurationMs)
+    // For named periods (today/week/month) compare against the previous
+    // SEMANTIC period (yesterday / last full week / last full month).
+    // For custom ranges keep the sliding-window behaviour. See
+    // resolvePreviousPeriod docblock.
+    const prevPeriod = this.resolvePreviousPeriod(query, period)
+    const prevPeriodFrom = prevPeriod.from
+    const prevPeriodTo = prevPeriod.to
 
     const prevSummaryRows = await this.prisma.$queryRaw<any[]>`
       SELECT

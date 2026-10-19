@@ -57,7 +57,7 @@ export class CampaignService {
 
     // Check for linked orders
     const linkedOrders = await this.prisma.order.count({
-      where: { adCampaignId: campaignId, deletedAt: null },
+      where: { adCampaignId: campaignId, boutiqueId, deletedAt: null },
     })
 
     if (linkedOrders > 0) {

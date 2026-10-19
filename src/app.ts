@@ -59,7 +59,6 @@ export async function buildApp() {
     },
   })
   await app.register(rateLimitPlugin)
-  await app.register((await import('./plugins/ai-enforcement')).default)
   await app.register(multipart, {
     limits: {
       fileSize: 2 * 1024 * 1024,
@@ -121,18 +120,42 @@ await app.register(
 
 await app.register(
   async (instance) => {
-    const { default: aiRoutes } = await import('./modules/ai/ai.routes')
-    await instance.register(aiRoutes, { prefix: '/ai' })
+    const { default: boutiqueRoutes } = await import('./modules/boutiques/boutiques.routes')
+    await instance.register(boutiqueRoutes, { prefix: '/boutiques' })
   },
   { prefix: '/api/v1' }
 )
 
 await app.register(
   async (instance) => {
-    const { default: boutiqueRoutes } = await import('./modules/boutiques/boutiques.routes')
-    await instance.register(boutiqueRoutes, { prefix: '/boutiques' })
+    const { default: subscriptionsRoutes } = await import('./modules/subscriptions/subscriptions.routes')
+    await instance.register(subscriptionsRoutes, { prefix: '/subscriptions' })
   },
   { prefix: '/api/v1' }
+)
+
+await app.register(
+  async (instance) => {
+    const { default: usersRoutes } = await import('./modules/user/user.routes')
+    await instance.register(usersRoutes, { prefix: '/users' })
+  },
+  { prefix: '/api/v1' }
+)
+
+await app.register(
+  async (instance) => {
+    const { default: goalsRoutes } = await import('./modules/goals/goals.routes')
+    await instance.register(goalsRoutes, { prefix: '/goals' })
+  },
+  { prefix: '/api/v1' }
+)
+
+await app.register(
+  async (instance) => {
+    const { default: stockRoutes } = await import('./modules/stock/stock.routes')
+    await instance.register(stockRoutes, { prefix: '/api/v1' })
+  },
+  { prefix: '' },
 )
 
   // Boutique context: runs after per-route authenticate. The skip-list
@@ -144,9 +167,8 @@ await app.register(
     /^\/health(\/|$)/,
     /^\/api\/v1\/auth(\/|$)/,
     /^\/api\/v1\/user(\/|$)/,
-    /^\/api\/v1\/subscription(\/|$)/,
-    /^\/api\/v1\/notifications\/preferences(\/|$)/,
-    /^\/api\/v1\/notifications\/token(\/|$)/,
+    /^\/api\/v1\/users(\/|$)/,
+    /^\/api\/v1\/subscriptions(\/|$)/,
     // boutiques list (GET /) and by-id (GET /:uuid) — but NOT /current
     /^\/api\/v1\/boutiques\/?$/,
     /^\/api\/v1\/boutiques\/[0-9a-f-]{36}\/?$/i,

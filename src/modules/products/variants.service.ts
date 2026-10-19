@@ -38,7 +38,7 @@ export class VariantService {
     assertOwnership(product.userId, userId, 'Product')
 
     const variants = await this.prisma.productVariant.findMany({
-      where: { productId, deletedAt: null },
+      where: { productId, boutiqueId, deletedAt: null },
       orderBy: { createdAt: 'asc' },
       include: {
         variantAttributeValues: {
@@ -115,6 +115,20 @@ export class VariantService {
       normalizedAttributes.map(a => a.value)
     )
 
+    // IDOR defense: imageId, if supplied, must reference an image of THIS
+    // product. Without this check a tenant could attach another product's
+    // (or another boutique's) image to their variant and leak its URL via
+    // the variant read.
+    if (input.imageId) {
+      const image = await this.prisma.productImage.findFirst({
+        where: { id: input.imageId, productId },
+        select: { id: true },
+      })
+      if (!image) {
+        throw new BadRequestError('Invalid imageId for this product.')
+      }
+    }
+
     const isFirstPromotion = product.variants.length === 1
 
     const newVariant = await this.prisma.$transaction(async tx => {
@@ -186,10 +200,22 @@ export class VariantService {
     assertOwnership(product.userId, userId, 'Product')
 
     const variant = await this.prisma.productVariant.findFirst({
-      where: { id: variantId, productId, deletedAt: null },
+      where: { id: variantId, productId, boutiqueId, deletedAt: null },
     })
 
     if (!variant) throw new NotFoundError('Variant not found.')
+
+    // IDOR defense (mirrors create) — when a non-null imageId is supplied,
+    // it must belong to this product. `null` clears the link.
+    if (input.imageId) {
+      const image = await this.prisma.productImage.findFirst({
+        where: { id: input.imageId, productId },
+        select: { id: true },
+      })
+      if (!image) {
+        throw new BadRequestError('Invalid imageId for this product.')
+      }
+    }
 
     const updateData: any = {}
     if (input.stockQuantity !== undefined) updateData.stockQuantity = input.stockQuantity
@@ -230,7 +256,7 @@ export class VariantService {
     assertOwnership(product.userId, userId, 'Product')
 
     const variant = await this.prisma.productVariant.findFirst({
-      where: { id: variantId, productId, deletedAt: null },
+      where: { id: variantId, productId, boutiqueId, deletedAt: null },
     })
 
     if (!variant) throw new NotFoundError('Variant not found.')

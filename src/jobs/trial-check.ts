@@ -1,12 +1,23 @@
 import cron from 'node-cron'
+import * as Sentry from '@sentry/node'
 import { prisma } from '../plugins/prisma'
 import { env } from '../config/env'
+import {
+  sendTrialWarningEmail,
+  sendSoftLockEmail,
+  sendSuspendedEmail,
+} from '../lib/subscription-emails'
 
 export function startTrialCheckJob() {
   // Runs every day at 9 AM Tunis time
   cron.schedule('0 9 * * *', async () => {
     console.log('[trial-check] Running trial check job...')
-    await runTrialCheck()
+    try {
+      await runTrialCheck()
+    } catch (err) {
+      Sentry.captureException(err, { tags: { subsystem: 'trial-check' } })
+      console.error('[trial-check] Job failed:', err)
+    }
   }, {
     timezone: 'Africa/Tunis'
   })
@@ -18,9 +29,11 @@ export async function runTrialCheck() {
   const now = new Date()
   const gracePeriodDays = env.GRACE_PERIOD_DAYS
 
-  // Step 1: Warn users 3 days before trial ends
+  // Step 1: Warn users 7 days before trial ends (one-shot via trialWarningEmailSentAt).
+  // Per-user try/catch + await email so a failed send doesn't burn the
+  // one-shot flag (set only on success).
   const warnDate = new Date(now)
-  warnDate.setDate(warnDate.getDate() + 3)
+  warnDate.setDate(warnDate.getDate() + 7)
 
   const usersToWarn = await prisma.user.findMany({
     where: {
@@ -30,13 +43,36 @@ export async function runTrialCheck() {
         gte: now,
         lte: warnDate,
       },
+      trialWarningEmailSentAt: null,
       deletedAt: null,
     },
   })
 
   for (const user of usersToWarn) {
-    console.log(`[trial-check] Warning user ${user.email} — trial ending soon`)
-    // TODO: send push + email notification when notifications module is ready
+    try {
+      const daysRemaining = Math.max(
+        1,
+        Math.ceil((user.trialEndsAt!.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)),
+      )
+      console.log(`[trial-check] Warning user ${user.email} — trial ending in ${daysRemaining} days`)
+      await sendTrialWarningEmail({
+        to: user.email,
+        fullName: user.fullName ?? user.email,
+        daysRemaining,
+        trialEndsAt: user.trialEndsAt!,
+      })
+      // Only set the one-shot flag once the email actually sent — failed
+      // sends will be retried on the next cron run.
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { trialWarningEmailSentAt: new Date() },
+      })
+    } catch (err) {
+      Sentry.captureException(err, {
+        tags: { subsystem: 'trial-check', stage: 'warn' },
+        extra: { userId: user.id },
+      })
+    }
   }
 
   // Step 2: ACTIVE → SOFT_LOCKED (trial ended, grace period starts)
@@ -52,24 +88,43 @@ export async function runTrialCheck() {
   })
 
   for (const user of usersToSoftLock) {
-    const gracePeriodEndsAt = new Date(now)
-    gracePeriodEndsAt.setDate(gracePeriodEndsAt.getDate() + gracePeriodDays)
+    try {
+      const gracePeriodEndsAt = new Date(now)
+      gracePeriodEndsAt.setDate(gracePeriodEndsAt.getDate() + gracePeriodDays)
 
-    await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        accountStatus: 'SOFT_LOCKED',
+      // Subscription may not exist for legacy users — upsert keeps the job
+      // moving instead of stalling forever on data integrity.
+      await prisma.$transaction([
+        prisma.user.update({
+          where: { id: user.id },
+          data: {
+            accountStatus: 'SOFT_LOCKED',
+            gracePeriodEndsAt,
+          },
+        }),
+        prisma.subscription.upsert({
+          where: { userId: user.id },
+          create: {
+            userId: user.id,
+            tier: 'TRIAL',
+            status: 'GRACE',
+          },
+          update: { status: 'GRACE' },
+        }),
+      ])
+
+      console.log(`[trial-check] Soft locked user ${user.email}`)
+      await sendSoftLockEmail({
+        to: user.email,
+        fullName: user.fullName ?? user.email,
         gracePeriodEndsAt,
-      },
-    })
-
-    await prisma.subscription.updateMany({
-      where: { userId: user.id },
-      data: { status: 'GRACE' },
-    })
-
-    console.log(`[trial-check] Soft locked user ${user.email}`)
-    // TODO: send push + email notification when notifications module is ready
+      })
+    } catch (err) {
+      Sentry.captureException(err, {
+        tags: { subsystem: 'trial-check', stage: 'soft-lock' },
+        extra: { userId: user.id },
+      })
+    }
   }
 
   // Step 3: SOFT_LOCKED → SUSPENDED (grace period ended)
@@ -84,61 +139,39 @@ export async function runTrialCheck() {
   })
 
   for (const user of usersToSuspend) {
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { accountStatus: 'SUSPENDED' },
-    })
+    try {
+      await prisma.$transaction([
+        prisma.user.update({
+          where: { id: user.id },
+          data: { accountStatus: 'SUSPENDED' },
+        }),
+        prisma.subscription.upsert({
+          where: { userId: user.id },
+          create: {
+            userId: user.id,
+            tier: 'TRIAL',
+            status: 'EXPIRED',
+          },
+          update: { status: 'EXPIRED' },
+        }),
+      ])
 
-    await prisma.subscription.updateMany({
-      where: { userId: user.id },
-      data: { status: 'EXPIRED' },
-    })
-
-    console.log(`[trial-check] Suspended user ${user.email}`)
-    // TODO: send push + email notification when notifications module is ready
+      console.log(`[trial-check] Suspended user ${user.email}`)
+      await sendSuspendedEmail({
+        to: user.email,
+        fullName: user.fullName ?? user.email,
+      })
+    } catch (err) {
+      Sentry.captureException(err, {
+        tags: { subsystem: 'trial-check', stage: 'suspend' },
+        extra: { userId: user.id },
+      })
+    }
   }
 
-  // Step 4: Flag accounts for deletion (suspended > 90 days)
-  const deletionFlagDate = new Date(now)
-  deletionFlagDate.setDate(deletionFlagDate.getDate() - 90)
+  // Auto-deletion of suspended accounts is intentionally NOT implemented in
+  // v1. Admin dashboard handles deletion manually so users always get an
+  // explicit notice + an opportunity to recover their data.
 
-  const usersToFlag = await prisma.user.findMany({
-    where: {
-      accountStatus: 'SUSPENDED',
-      gracePeriodEndsAt: {
-        lt: deletionFlagDate,
-      },
-      deletedAt: null,
-    },
-  })
-
-  for (const user of usersToFlag) {
-    console.log(`[trial-check] User ${user.email} flagged for deletion in 30 days`)
-    // TODO: send deletion warning email when notifications module is ready
-  }
-
-  // Step 5: Hard delete accounts (suspended > 120 days)
-  const hardDeleteDate = new Date(now)
-  hardDeleteDate.setDate(hardDeleteDate.getDate() - 120)
-
-  const usersToDelete = await prisma.user.findMany({
-    where: {
-      accountStatus: 'SUSPENDED',
-      gracePeriodEndsAt: {
-        lt: hardDeleteDate,
-      },
-      deletedAt: null,
-    },
-  })
-
-  for (const user of usersToDelete) {
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { deletedAt: now },
-    })
-
-    console.log(`[trial-check] Hard deleted user ${user.email}`)
-  }
-
-  console.log(`[trial-check] Done. Warned: ${usersToWarn.length}, Soft locked: ${usersToSoftLock.length}, Suspended: ${usersToSuspend.length}, Flagged: ${usersToFlag.length}, Deleted: ${usersToDelete.length}`)
+  console.log(`[trial-check] Done. Warned: ${usersToWarn.length}, Soft locked: ${usersToSoftLock.length}, Suspended: ${usersToSuspend.length}`)
 }

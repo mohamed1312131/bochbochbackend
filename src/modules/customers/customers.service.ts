@@ -1,5 +1,6 @@
 import type { ExtendedPrismaClient } from '../../plugins/prisma'
 import { BadRequestError, NotFoundError } from '../../utils/errors'
+import { normalizeTunisianPhone } from '../../utils/phone'
 import {
   MIN_ORDERS_FOR_PREDICTION,
   MIN_ORDERS_FOR_RETURN_FLAG,
@@ -10,6 +11,9 @@ import type {
   ListCustomersQuery,
   SearchCustomersInput,
   UpdateCustomerInput,
+  UpdateCustomerTogglesInput,
+  UpdateCustomerProfileInput,
+  UpdateCustomerRiskInput,
   ListCustomerOrdersQuery,
 } from './customers.schema'
 
@@ -213,10 +217,17 @@ export class CustomerService {
     if (!customer) throw new NotFoundError('Customer not found.')
 
     // Compute stats in single raw query
+    // cod_total counts every non-cancelled, non-deleted order; cod_accepted
+    // is the subset that reached DELIVERED. v1 has no payment_method column
+    // — all orders are COD by default — so the X / total ratio mirrors
+    // "delivered / total". RTO_RECEIVED, ISSUE_OPEN, and CANCELLED are not
+    // counted as accepted; in-flight statuses (PENDING/CONFIRMED/SHIPPED/
+    // EXCHANGE_IN_PROGRESS/PARTIALLY_SHIPPED/RTO_IN_TRANSIT) are not yet
+    // resolved, so they neither accept nor reject.
     const statsResult = await this.prisma.$queryRaw<any[]>`
       SELECT
         COUNT(DISTINCT o.id)                                    AS total_orders,
-        COALESCE(SUM(o.total_revenue - o.discount_amount), 0)  AS total_spent,
+        COALESCE(SUM(o.total_revenue - o.discount_amount), 0)   AS total_spent,
         ROUND(
           COALESCE(SUM(o.total_revenue - o.discount_amount), 0)::NUMERIC
           / NULLIF(COUNT(DISTINCT o.id), 0), 0
@@ -225,7 +236,9 @@ export class CustomerService {
         MIN(o.created_at)                                       AS first_order_date,
         COALESCE(
           SUM(ret.qty)::FLOAT / NULLIF(SUM(oi.quantity), 0), 0
-        )                                                       AS return_rate
+        )                                                       AS return_rate,
+        COUNT(DISTINCT CASE WHEN o.status = 'DELIVERED' THEN o.id END) AS cod_accepted,
+        COUNT(DISTINCT o.id)                                    AS cod_total
       FROM orders o
       JOIN order_items oi ON oi.order_id = o.id
       LEFT JOIN (
@@ -247,6 +260,8 @@ export class CustomerService {
     const returnRate = Number(raw.return_rate)
     const lastOrderDate = raw.last_order_date as Date | null
     const firstOrderDate = raw.first_order_date as Date | null
+    const codAccepted = Number(raw.cod_accepted)
+    const codTotal = Number(raw.cod_total)
 
     // Days since last order
     const daysSinceLastOrder = lastOrderDate
@@ -324,6 +339,20 @@ export class CustomerService {
       segment: customer.segment,
       defaultDiscountAmount: this.resolveDefaultDiscount(customer),
       defaultDiscountExpiresAt: customer.defaultDiscountExpiresAt,
+      isBlocked: customer.isBlocked,
+      blockReason: customer.blockReason,
+      blockedAt: customer.blockedAt,
+      requirePrepayment: customer.requirePrepayment,
+      // Profile (F5 — NEW_FEATURES_SPEC §2.1)
+      birthday: customer.birthday,
+      preferredContactChannel: customer.preferredContactChannel,
+      codEnabled: customer.codEnabled,
+      codRefusalCount: customer.codRefusalCount,
+      riskLevel: customer.riskLevel,
+      riskReason: customer.riskReason,
+      riskUpdatedAt: customer.riskUpdatedAt,
+      rfmSegment: customer.rfmSegment,
+      rfmUpdatedAt: customer.rfmUpdatedAt,
       createdAt: customer.createdAt,
       stats: {
         totalOrders,
@@ -336,6 +365,8 @@ export class CustomerService {
         avgDaysBetweenOrders,
         predictedNextOrderDate,
         daysSinceLastOrder,
+        codAccepted,
+        codTotal,
       },
       lastProducts: lastProducts.map(p => ({
         productId: p.product_id,
@@ -365,9 +396,14 @@ export class CustomerService {
       }
     }
 
-    const updated = await this.prisma.customer.update({
+    await this.prisma.customer.update({
       where: { id: customerId },
       data: {
+        ...(input.name !== undefined && { name: input.name }),
+        ...(input.phone !== undefined && { phone: normalizeTunisianPhone(input.phone) }),
+        ...(input.address !== undefined && { address: input.address }),
+        ...(input.city !== undefined && { city: input.city }),
+        ...(input.governorate !== undefined && { governorate: input.governorate }),
         ...(input.notes !== undefined && { notes: input.notes }),
         ...(input.defaultDiscountAmount !== undefined && {
           defaultDiscountAmount: input.defaultDiscountAmount,
@@ -380,15 +416,148 @@ export class CustomerService {
       },
     })
 
-    return {
-      id: updated.id,
-      name: updated.name,
-      phone: updated.phone,
-      notes: updated.notes,
-      defaultDiscountAmount: this.resolveDefaultDiscount(updated),
-      defaultDiscountExpiresAt: updated.defaultDiscountExpiresAt,
-      updatedAt: updated.updatedAt,
+    return this.getById(customerId, userId, boutiqueId)
+  }
+
+  // ─── Toggles (block + require-prepayment) ──────────────────────────────────
+  // Owns the audit semantics: blockedAt is stamped on the unblocked→blocked
+  // transition and cleared on blocked→unblocked. Reason can be edited
+  // in place while blocked. requirePrepayment is independent.
+  async updateToggles(
+    customerId: string,
+    userId: string,
+    boutiqueId: string,
+    input: UpdateCustomerTogglesInput,
+  ) {
+    const customer = await this.prisma.customer.findFirst({
+      where: { id: customerId, userId, boutiqueId, deletedAt: null },
+    })
+    if (!customer) throw new NotFoundError('Customer not found.')
+
+    const data: {
+      isBlocked?: boolean
+      blockReason?: string | null
+      blockedAt?: Date | null
+      requirePrepayment?: boolean
+      codEnabled?: boolean
+    } = {}
+
+    if (input.isBlocked !== undefined) {
+      data.isBlocked = input.isBlocked
+      if (input.isBlocked) {
+        // Preserve original blockedAt on a re-block (already-blocked
+        // → still-blocked + new reason). Otherwise stamp now.
+        if (!customer.isBlocked) data.blockedAt = new Date()
+        if (input.blockReason !== undefined) {
+          data.blockReason = input.blockReason
+        } else if (!customer.isBlocked) {
+          // First block without an explicit reason — null it out so a
+          // stale reason from a prior block doesn't surface.
+          data.blockReason = null
+        }
+      } else {
+        // Unblock — wipe audit so a future re-block starts fresh.
+        data.blockedAt = null
+        data.blockReason = null
+      }
+    } else if (input.blockReason !== undefined && customer.isBlocked) {
+      // Reason-only edit while blocked.
+      data.blockReason = input.blockReason
     }
+
+    if (input.requirePrepayment !== undefined) {
+      data.requirePrepayment = input.requirePrepayment
+    }
+
+    if (input.codEnabled !== undefined) {
+      data.codEnabled = input.codEnabled
+    }
+
+    if (Object.keys(data).length > 0) {
+      await this.prisma.customer.update({ where: { id: customerId }, data })
+    }
+
+    return this.getById(customerId, userId, boutiqueId)
+  }
+
+  // ─── Profile (birthday + channel + tags) ───────────────────────────────────
+  // `tags` is REPLACE semantics — sending [] clears all. The spec
+  // chip strip is a full-replacement editor (TagPickerSheet sends the
+  // entire desired set), not an add/remove API.
+  async updateProfile(
+    customerId: string,
+    userId: string,
+    boutiqueId: string,
+    input: UpdateCustomerProfileInput,
+  ) {
+    const customer = await this.prisma.customer.findFirst({
+      where: { id: customerId, userId, boutiqueId, deletedAt: null },
+      select: { id: true },
+    })
+    if (!customer) throw new NotFoundError('Customer not found.')
+
+    const data: {
+      birthday?: Date | null
+      preferredContactChannel?: string
+      tags?: string[]
+    } = {}
+
+    if (input.birthday !== undefined) {
+      // ISO YYYY-MM-DD validated by Zod; convert to a Date pinned at
+      // UTC midnight so the DATE column doesn't get a TZ skew when
+      // round-tripping through the JS Date constructor.
+      data.birthday = input.birthday === null
+        ? null
+        : new Date(`${input.birthday}T00:00:00.000Z`)
+    }
+    if (input.preferredContactChannel !== undefined) {
+      data.preferredContactChannel = input.preferredContactChannel
+    }
+    if (input.tags !== undefined) {
+      data.tags = input.tags
+    }
+
+    await this.prisma.customer.update({ where: { id: customerId }, data })
+    return this.getById(customerId, userId, boutiqueId)
+  }
+
+  // ─── Risk (level + reason) ─────────────────────────────────────────────────
+  // Stamps riskUpdatedAt whenever the level or the reason changes
+  // (idempotent same-value writes don't bump it). Spec §3.1 RiskBottomSheet
+  // shows "Niveau défini le {date}" — that's this timestamp.
+  async updateRisk(
+    customerId: string,
+    userId: string,
+    boutiqueId: string,
+    input: UpdateCustomerRiskInput,
+  ) {
+    const customer = await this.prisma.customer.findFirst({
+      where: { id: customerId, userId, boutiqueId, deletedAt: null },
+      select: { id: true, riskLevel: true, riskReason: true },
+    })
+    if (!customer) throw new NotFoundError('Customer not found.')
+
+    const reasonInput =
+      input.riskReason === undefined ? customer.riskReason : input.riskReason
+    const levelChanged = customer.riskLevel !== input.riskLevel
+    const reasonChanged = customer.riskReason !== reasonInput
+
+    const data: {
+      riskLevel: string
+      riskReason?: string | null
+      riskUpdatedAt?: Date
+    } = {
+      riskLevel: input.riskLevel,
+    }
+    if (input.riskReason !== undefined) {
+      data.riskReason = input.riskReason
+    }
+    if (levelChanged || reasonChanged) {
+      data.riskUpdatedAt = new Date()
+    }
+
+    await this.prisma.customer.update({ where: { id: customerId }, data })
+    return this.getById(customerId, userId, boutiqueId)
   }
 
   // ─── Customer Orders ───────────────────────────────────────────────────────

@@ -56,3 +56,9 @@ export class SuspendedError extends AppError {
     super(402, message, 'SUSPENDED')
   }
 }
+
+export class BadGatewayError extends AppError {
+  constructor(message = 'Bad gateway') {
+    super(502, message, 'BAD_GATEWAY')
+  }
+}

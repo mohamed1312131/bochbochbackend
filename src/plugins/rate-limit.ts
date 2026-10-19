@@ -16,10 +16,15 @@ async function rateLimitPlugin(fastify: FastifyInstance) {
     max: 1000,
     timeWindow: '1 minute',
     redis,
-    keyGenerator: (request) => {
-      return request.headers['x-forwarded-for'] as string
-        || request.ip
-    },
+    // Use Fastify's parsed `request.ip` rather than the raw X-Forwarded-For
+    // header. With `trustProxy: true` set on the Fastify instance, `request.ip`
+    // returns the left-most untrusted hop and respects the trust chain.
+    // Reading the header directly let any client rotate it to bypass the
+    // bucket (one new bucket per spoofed value).
+    keyGenerator: (request) => request.ip,
+    // Fail open if Redis is unavailable so a Redis blip doesn't take down
+    // every endpoint with a 500.
+    skipOnError: true,
     errorResponseBuilder: (_request, context) => {
       return {
         statusCode: 429,

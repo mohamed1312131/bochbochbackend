@@ -61,21 +61,9 @@ const envSchema = z.object({
     .transform(v => v === 'true'),
 
   // PostHog
-  POSTHOG_API_KEY: z.string().optional(),
-  POSTHOG_HOST: z.string().default('https://app.posthog.com'),
-
-  // AI — provider selection per sub-type (see src/modules/ai/providers/factory.ts)
-  AI_TEXT_PROVIDER: z.enum(['mock', 'gemini', 'claude']).default('mock'),
-  AI_IMAGE_PROVIDER: z.enum(['mock', 'photoroom']).default('mock'),
-  AI_SCENE_PROVIDER: z.enum(['mock', 'photoroom', 'fal']).default('mock'),
-  GEMINI_API_KEY: z.string().optional(),
-  CLAUDE_API_KEY: z.string().optional(),
-  PHOTOROOM_API_KEY: z.string().optional(),
-  FAL_API_KEY: z.string().optional(),
-
-  // AI — global daily cost ceiling (USD). Hard 503 when exceeded.
-  // See AI_MODULE.md §10 and src/modules/ai/cost/cost-tracker.service.ts.
-  AI_DAILY_COST_CEILING_USD: z.coerce.number().positive().default(10),
+  POSTHOG_API_KEY: z.string().min(1).optional(),
+  POSTHOG_HOST: z.string().url().default('https://eu.i.posthog.com'),
+  POSTHOG_ENABLED: z.coerce.boolean().default(false),
 
   // Admin
   ADMIN_ALLOWED_IPS: z.string().default('127.0.0.1'),
@@ -89,6 +77,19 @@ const envSchema = z.object({
   // Trial
   TRIAL_DAYS: z.coerce.number().default(30),
   GRACE_PERIOD_DAYS: z.coerce.number().default(5),
+
+  // Subscription pricing (admin grants access manually until a payment
+  // gateway is added; SUBSCRIPTION_STANDARD_PRICE_MILLIMES is informational
+  // and used in `/subscriptions/plans` + email copy).
+  SUBSCRIPTION_STANDARD_PRICE_MILLIMES: z.coerce.number().int().min(1).default(29000),
+
+  // Email links — used by goal-period-end self-report capability URLs
+  // and (future) renewal CTA buttons. Public origin of the API.
+  API_BASE_URL: z.string().url(),
+
+  // Optional support contact for "contact us" CTAs in lifecycle emails
+  // (trial-warning, soft-lock, suspended, renewal-reminder).
+  SUPPORT_CONTACT_URL: z.string().url().optional(),
 })
 
 const parsed = envSchema.safeParse(process.env)

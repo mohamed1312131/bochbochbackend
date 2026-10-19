@@ -62,13 +62,11 @@ export default async function productRoutes(fastify: FastifyInstance) {
       config: { rateLimit: rl },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
-      const { name, description, category, baseCostPrice, baseSellPrice, initialStock } =
-        request.body as any
       const result = await productService.create(
         request.userId,
         request.boutiqueId,
         request.userTier as SubscriptionTier,
-        { name, description, category, baseCostPrice, baseSellPrice, initialStock }
+        createProductSchema.parse(request.body)
       )
       reply.status(201).send(result)
     }
@@ -82,13 +80,12 @@ export default async function productRoutes(fastify: FastifyInstance) {
       config: { rateLimit: rl },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
-      const body = request.body as any
       const id = (request.params as { id: string }).id
       const result = await productService.update(
         id,
         request.userId,
         request.boutiqueId,
-        body
+        updateProductSchema.parse(request.body)
       )
       reply.send(result)
     }

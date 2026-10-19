@@ -1,6 +1,7 @@
 import type { ExtendedPrismaClient } from '../../plugins/prisma'
 import { assertOwnership } from '../../utils/assert-ownership'
 import { BadRequestError, ConflictError, NotFoundError } from '../../utils/errors'
+import { captureEvent } from '../../lib/posthog-client'
 import { generateSku } from './sku/sku.service'
 import {
   PRODUCT_LIMITS,
@@ -44,6 +45,13 @@ export class ProductService {
       id: variant.id,
       sku: variant.sku,
       stockQuantity: variant.stockQuantity,
+      onHandQuantity: variant.onHandQuantity,
+      committedQuantity: variant.committedQuantity,
+      backorderedQuantity: variant.backorderedQuantity,
+      availableQuantity: variant.onHandQuantity - variant.committedQuantity,
+      lowStockThreshold: variant.lowStockThreshold,
+      backorderEnabled: variant.backorderEnabled,
+      currentAvgCostMillimes: variant.currentAvgCostMillimes,
       effectiveCostPrice: this.resolvePrice(variant.costPrice, baseCostPrice),
       effectiveSellPrice: this.resolvePrice(variant.sellPrice, baseSellPrice),
       costPriceOverride: variant.costPrice,
@@ -66,6 +74,8 @@ export class ProductService {
       name: product.name,
       description: product.description,
       category: product.category,
+      categoryId: product.categoryId,
+      isBundle: product.isBundle,
       baseCostPrice: product.baseCostPrice,
       baseSellPrice: product.baseSellPrice,
       isActive: product.isActive,
@@ -198,16 +208,6 @@ export class ProductService {
     input: CreateProductInput
   ) {
     const limit = PRODUCT_LIMITS[tier]
-    if (limit !== Infinity) {
-      const count = await this.prisma.product.count({
-        where: { userId, boutiqueId, deletedAt: null },
-      })
-      if (count >= limit) {
-        throw new BadRequestError(
-          'Product limit reached. Upgrade to PRO for unlimited products.'
-        )
-      }
-    }
 
     if (input.baseCostPrice >= input.baseSellPrice) {
       throw new BadRequestError(
@@ -215,41 +215,170 @@ export class ProductService {
       )
     }
 
-    const sku = await generateSku(this.prisma, input.category, [])
+    // IDOR defense: if categoryId is supplied, verify it belongs to this
+    // boutique BEFORE acquiring the advisory lock. Foreign categoryId would
+    // otherwise let a tenant attach products to another boutique's category.
+    if (input.categoryId) {
+      const category = await this.prisma.category.findFirst({
+        where: { id: input.categoryId, boutiqueId, deletedAt: null },
+        select: { id: true },
+      })
+      if (!category) {
+        throw new BadRequestError('Invalid category for this boutique.')
+      }
+    }
 
-    const product = await this.prisma.product.create({
-      data: {
-        userId,
-        boutiqueId,
-        name: input.name,
-        description: input.description ?? null,
-        category: input.category ?? null,
-        baseCostPrice: input.baseCostPrice,
-        baseSellPrice: input.baseSellPrice,
-        variants: {
-          create: {
-            boutiqueId,
-            sku,
-            stockQuantity: input.initialStock,
+    const multiVariant = Boolean(input.variants && input.variants.length > 0)
+
+    // Normalize multi-variant attributes upfront. Names + values are stored
+    // lowercased + trimmed so "Couleur"/"couleur" collide on the unique
+    // (boutiqueId, category, name) constraint.
+    const normalizedVariantInputs = multiVariant
+      ? input.variants!.map(v => ({
+          stockQuantity: v.stockQuantity,
+          costPrice: v.costPrice ?? null,
+          sellPrice: v.sellPrice ?? null,
+          attributes: v.attributes.map(a => ({
+            name: a.name.toLowerCase().trim(),
+            value: a.value.toLowerCase().trim(),
+          })),
+        }))
+      : []
+
+    // Pre-generate SKUs outside the transaction. sku_sequence is its own
+    // atomic counter; pre-generating avoids holding the advisory lock while
+    // we round-trip nextval() N times. Wasted sequence numbers on rollback
+    // are harmless.
+    const skus = multiVariant
+      ? await Promise.all(
+          normalizedVariantInputs.map(v =>
+            generateSku(
+              this.prisma,
+              input.category,
+              v.attributes.map(a => a.value)
+            )
+          )
+        )
+      : [await generateSku(this.prisma, input.category, [])]
+
+    // Serialize product creates per user via Postgres advisory lock so the
+    // limit check and insert can't be split by a concurrent request. The
+    // lock is held for the duration of this transaction and released on
+    // commit/rollback. See AUDIT_CONCURRENCY.md P1.
+    const product = await this.prisma.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`products:${userId}`}))`
+
+      if (limit !== Infinity) {
+        const count = await tx.product.count({
+          where: { userId, boutiqueId, deletedAt: null },
+        })
+        if (count >= limit) {
+          throw new BadRequestError(
+            'Product limit reached. Upgrade to PRO for unlimited products.'
+          )
+        }
+      }
+
+      const variantsCreate = multiVariant
+        ? await (async () => {
+            // Collect every distinct attribute name across all incoming
+            // variants and upsert one AttributeDefinition per (boutique,
+            // category, name). Names already normalized above.
+            const attrNames = new Set<string>()
+            for (const v of normalizedVariantInputs) {
+              for (const a of v.attributes) attrNames.add(a.name)
+            }
+            const definitionIds: Record<string, string> = {}
+            for (const name of attrNames) {
+              const def = await tx.attributeDefinition.upsert({
+                where: {
+                  boutiqueId_category_name: {
+                    boutiqueId,
+                    category: input.category ?? 'uncategorized',
+                    name,
+                  },
+                },
+                create: {
+                  userId,
+                  boutiqueId,
+                  category: input.category ?? 'uncategorized',
+                  name,
+                  type: 'text',
+                },
+                update: {},
+              })
+              definitionIds[name] = def.id
+            }
+
+            return normalizedVariantInputs.map((v, i) => ({
+              boutiqueId,
+              sku: skus[i],
+              stockQuantity: v.stockQuantity,
+              onHandQuantity: v.stockQuantity,
+              costPrice: v.costPrice,
+              sellPrice: v.sellPrice,
+              lowStockThreshold: input.lowStockThreshold ?? null,
+              backorderEnabled: input.backorderEnabled ?? false,
+              variantAttributeValues: {
+                create: v.attributes.map(a => ({
+                  attributeDefinitionId: definitionIds[a.name],
+                  value: a.value,
+                })),
+              },
+            }))
+          })()
+        : [
+            {
+              boutiqueId,
+              sku: skus[0],
+              stockQuantity: input.initialStock,
+              onHandQuantity: input.initialStock,
+              lowStockThreshold: input.lowStockThreshold ?? null,
+              backorderEnabled: input.backorderEnabled ?? false,
+            },
+          ]
+
+      return tx.product.create({
+        data: {
+          userId,
+          boutiqueId,
+          name: input.name,
+          description: input.description ?? null,
+          category: input.category ?? null,
+          categoryId: input.categoryId ?? null,
+          isBundle: input.isBundle ?? false,
+          baseCostPrice: input.baseCostPrice,
+          baseSellPrice: input.baseSellPrice,
+          variants: {
+            create: variantsCreate,
           },
         },
-      },
-      include: {
-        images: true,
-        variants: {
-          where: { deletedAt: null },
-          include: {
-            variantAttributeValues: {
-              include: {
-                attributeDefinition: {
-                  select: { name: true, type: true },
+        include: {
+          images: true,
+          variants: {
+            where: { deletedAt: null },
+            include: {
+              variantAttributeValues: {
+                include: {
+                  attributeDefinition: {
+                    select: { name: true, type: true },
+                  },
                 },
               },
             },
           },
         },
-      },
+      })
     })
+
+    const productCount = await this.prisma.product.count({
+      where: { userId, boutiqueId, deletedAt: null },
+    })
+    if (productCount === 1) {
+      captureEvent(userId, 'first_product_added', {
+        category: product.category ?? 'unknown',
+      })
+    }
 
     return this.formatFullProduct(product)
   }
@@ -269,6 +398,18 @@ export class ProductService {
     if (!product) throw new NotFoundError('Product not found.')
     assertOwnership(product.userId, userId, 'Product')
 
+    // IDOR defense: a non-null categoryId in the patch must belong to this
+    // boutique. `null` is allowed (it clears the link).
+    if (input.categoryId) {
+      const category = await this.prisma.category.findFirst({
+        where: { id: input.categoryId, boutiqueId, deletedAt: null },
+        select: { id: true },
+      })
+      if (!category) {
+        throw new BadRequestError('Invalid category for this boutique.')
+      }
+    }
+
     const newCost = input.baseCostPrice ?? product.baseCostPrice
     const newSell = input.baseSellPrice ?? product.baseSellPrice
 
@@ -278,12 +419,29 @@ export class ProductService {
       )
     }
 
+    if (input.lowStockThreshold !== undefined || input.backorderEnabled !== undefined) {
+      const variants = await this.prisma.productVariant.findMany({
+        where: { productId, deletedAt: null },
+        select: { id: true },
+      })
+      if (variants.length === 1) {
+        await this.prisma.productVariant.update({
+          where: { id: variants[0]!.id },
+          data: {
+            ...(input.lowStockThreshold !== undefined && { lowStockThreshold: input.lowStockThreshold }),
+            ...(input.backorderEnabled !== undefined && { backorderEnabled: input.backorderEnabled }),
+          },
+        })
+      }
+    }
+
     const updated = await this.prisma.product.update({
       where: { id: productId },
       data: {
         ...(input.name !== undefined && { name: input.name }),
         ...(input.description !== undefined && { description: input.description }),
         ...(input.category !== undefined && { category: input.category }),
+        ...(input.categoryId !== undefined && { categoryId: input.categoryId }),
         ...(input.baseCostPrice !== undefined && { baseCostPrice: input.baseCostPrice }),
         ...(input.baseSellPrice !== undefined && { baseSellPrice: input.baseSellPrice }),
         ...(input.isActive !== undefined && { isActive: input.isActive }),

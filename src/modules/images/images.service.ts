@@ -9,7 +9,12 @@ import {
 } from './images.types'
 
 export class ImageService {
-  constructor(private prisma: ExtendedPrismaClient) {}
+  // Prisma kept on the constructor for future audit logging (no rows
+  // currently persisted — the ProcessedImage table was removed alongside
+  // the AI module).
+  constructor(_prisma: ExtendedPrismaClient) {
+    void _prisma
+  }
 
   async upload(
     userId: string,
@@ -89,17 +94,11 @@ export class ImageService {
       }),
     }
 
-    // Store record in processed_images table
-    await this.prisma.processedImage.create({
-      data: {
-        user: { connect: { id: userId } },
-        boutique: { connect: { id: boutiqueId } },
-        originalPublicId: publicId,
-        operation: 'UPLOAD',
-        status: 'READY',
-        resultUrl: baseUrl,
-      },
-    })
+    // userId/boutiqueId are accepted for future audit logging; no per-image
+    // row is persisted in v1 (the previous ProcessedImage table was removed
+    // alongside the AI module).
+    void userId
+    void boutiqueId
 
     return {
       cloudinaryPublicId: publicId,

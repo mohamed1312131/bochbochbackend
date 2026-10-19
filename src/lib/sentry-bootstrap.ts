@@ -89,7 +89,7 @@ const SCRUB_KEYS = new Set([
   'cookie',
 ])
 
-const AUTH_PATH_PATTERN = /\/auth\//
+const SENSITIVE_PATH_PATTERNS = [/\/auth\//]
 
 export function beforeSend(
   event: Sentry.ErrorEvent,
@@ -122,7 +122,7 @@ export function beforeSend(
     delete event.request.cookies
 
     const url = event.request.url ?? ''
-    if (AUTH_PATH_PATTERN.test(url)) {
+    if (SENSITIVE_PATH_PATTERNS.some((p) => p.test(url))) {
       delete event.request.data
     } else if (event.request.data !== undefined) {
       event.request.data = scrubDeep(event.request.data)
